@@ -13,7 +13,9 @@ recognizer from source when the add-on is installed.
 1. In Home Assistant, open **Settings → Apps → App store → ⋮ → Repositories**.
 2. Add `https://github.com/grzestel/opensoda` and refresh the store.
 3. Install **OpenSODA (Wyoming STT)** from the repository.
-4. Start the add-on and open the **OpenSODA** panel in Home Assistant.
+4. Start the add-on and open the **OpenSODA** panel in Home Assistant. Without
+   an imported model, only the import panel runs; the Wyoming service starts
+   automatically after a successful import.
 5. Click the folder picker and select the Chrome folder for one Polish version
    (for example `1.3071.0`, which contains `SODAModels`). You can also select
    `SODAModels` directly and enter its numeric version in the panel.

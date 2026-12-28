@@ -11,7 +11,9 @@ Assist. Podczas instalacji dodatek kompiluje rozpoznawarkę ze źródeł.
 1. W Home Assistant otwórz **Ustawienia → Aplikacje → Sklep z aplikacjami → ⋮ → Repozytoria**.
 2. Dodaj adres `https://github.com/grzestel/opensoda` i odśwież sklep.
 3. Zainstaluj z repozytorium **OpenSODA (Wyoming STT)**.
-4. Uruchom dodatek i otwórz panel **OpenSODA** w Home Assistant.
+4. Uruchom dodatek i otwórz panel **OpenSODA** w Home Assistant. Jeśli model
+   nie został jeszcze zaimportowany, działa tylko panel importu; usługa
+   Wyoming uruchomi się automatycznie po pomyślnym imporcie.
 5. Kliknij wybór folderu i wskaż folder jednej wersji polskiego pakietu Chrome,
    na przykład `1.3071.0`, w którym znajduje się `SODAModels`. Możesz też
    wybrać bezpośrednio folder `SODAModels` i wpisać jego numer wersji w panelu.

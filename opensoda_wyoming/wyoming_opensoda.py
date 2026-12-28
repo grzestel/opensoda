@@ -120,7 +120,10 @@ def _upload_page(pack_root: str) -> str:
         current_version = Path(find_latest_pack(pack_root)).name
         current_status = f"Zainstalowany model: pl-PL {current_version}"
     except FileNotFoundError:
-        current_status = "Nie znaleziono jeszcze polskiego modelu."
+        current_status = (
+            "Nie znaleziono jeszcze polskiego modelu. Po imporcie usługa Wyoming "
+            "uruchomi się automatycznie."
+        )
 
     page = r"""<!doctype html>
 <html lang="pl">
@@ -324,6 +327,31 @@ async def run_upload_webui(pack_root: str, port: int) -> None:
         await runner.cleanup()
 
 
+async def run_wyoming_when_pack_available(
+    server: AsyncServer, handler, pack_root: str
+) -> None:
+    waiting_logged = False
+    while True:
+        async with _PACK_LOCK:
+            try:
+                pack_path = find_latest_pack(pack_root)
+            except FileNotFoundError:
+                pack_path = None
+
+        if pack_path is None:
+            if not waiting_logged:
+                _LOGGER.info(
+                    "Waiting for a Polish SODA model; import it through the OpenSODA panel"
+                )
+                waiting_logged = True
+            await asyncio.sleep(2)
+            continue
+
+        _LOGGER.info("Polish SODA model found at %s; starting Wyoming server", pack_path)
+        await server.run(handler)
+        return
+
+
 class OpenSodaEventHandler(AsyncEventHandler):
     def __init__(self, binary: str, default_lang: str, pack_root: str, domain: str, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -356,7 +384,7 @@ class OpenSodaEventHandler(AsyncEventHandler):
                             url="https://github.com/AuroraWright/opensoda",
                         ),
                         installed=True,
-                        version="0.2.4",
+                        version="0.2.5",
                         models=[
                             AsrModel(
                                 name=f"soda-{self.default_lang}",
@@ -481,7 +509,10 @@ async def main() -> None:
         pack_root,
         args.domain,
     )
-    await asyncio.gather(server.run(handler), run_upload_webui(pack_root, args.web_port))
+    await asyncio.gather(
+        run_wyoming_when_pack_available(server, handler, pack_root),
+        run_upload_webui(pack_root, args.web_port),
+    )
 
 
 if __name__ == "__main__":
