@@ -132,7 +132,7 @@ def _upload_page(pack_root: str) -> str:
 <title>OpenSODA — wgraj model</title>
 <body style="font:16px sans-serif;max-width:42rem;margin:2rem auto;padding:0 1rem">
 <h1>Polski model OpenSODA</h1>
-<p>__CURRENT_STATUS__</p>
+<p id="model-status">__CURRENT_STATUS__</p>
 <p>Wybierz pojedynczy folder wersji (np. <code>1.3071.0</code>) albo sam
 folder <code>SODAModels</code>. Wersja zostanie wykryta automatycznie;
 przy wyborze samego SODAModels wpisz ją poniżej.</p>
@@ -148,7 +148,12 @@ nie istnieje, Chrome nie pobrał jeszcze polskiego modelu.</p>
   </label>
   <button type="submit">Importuj folder</button>
 </form>
-<p id="progress" role="status"></p>
+<progress id="upload-progress" max="100" value="0" aria-label="Postęp przesyłania"
+  style="display:block;width:100%;height:1.2rem;margin:1rem 0;accent-color:#176b35" hidden></progress>
+<p id="progress" role="status" aria-live="polite"></p>
+<h2>Log działania dodatku</h2>
+<pre id="activity-log" role="log" aria-live="polite"
+  style="max-height:12rem;overflow:auto;white-space:pre-wrap;background:#f6f8fa;padding:0.75rem"></pre>
 <details>
   <summary>Ścieżki dla macOS i Linux</summary>
   <p><strong>macOS:</strong>
@@ -165,11 +170,22 @@ pobiera modeli z internetu.</p>
 const form = document.getElementById("upload-form");
 const folderInput = document.getElementById("model-folder");
 const versionInput = document.getElementById("model-version");
+const progressBar = document.getElementById("upload-progress");
 const progress = document.getElementById("progress");
+const activityLog = document.getElementById("activity-log");
+const modelStatus = document.getElementById("model-status");
+function logActivity(message) {
+  const timestamp = new Date().toLocaleTimeString("pl-PL");
+  activityLog.textContent += `[${timestamp}] ${message}\n`;
+  activityLog.scrollTop = activityLog.scrollHeight;
+}
+logActivity("Panel importu gotowy.");
+logActivity(modelStatus.textContent);
 form.addEventListener("submit", (event) => {
   event.preventDefault();
   if (!folderInput.files.length) {
     progress.textContent = "Najpierw wybierz folder modelu.";
+    logActivity("Nie rozpoczęto importu: nie wybrano folderu.");
     return;
   }
   const data = new FormData();
@@ -178,27 +194,54 @@ form.addEventListener("submit", (event) => {
     data.append("paths", file.webkitRelativePath);
     data.append("files", file, file.name);
   }
+  progressBar.hidden = false;
+  progressBar.value = 0;
+  let lastLoggedPercent = -10;
   progress.textContent = `Wysyłanie ${folderInput.files.length} plików…`;
+  logActivity(`Rozpoczęto przesyłanie ${folderInput.files.length} plików.`);
   const request = new XMLHttpRequest();
   request.open("POST", new URL("upload-folder", window.location.href).toString());
   request.upload.onprogress = (uploadEvent) => {
     if (uploadEvent.lengthComputable) {
-      progress.textContent = `Wysyłanie: ${Math.floor(uploadEvent.loaded * 100 / uploadEvent.total)}%`;
+      const percent = Math.floor(uploadEvent.loaded * 100 / uploadEvent.total);
+      progressBar.value = percent;
+      progress.textContent = `Wysyłanie: ${percent}%`;
+      if (percent >= lastLoggedPercent + 10 || percent === 100) {
+        logActivity(`Przesyłanie: ${percent}%.`);
+        lastLoggedPercent = percent;
+      }
     }
+  };
+  request.upload.onload = () => {
+    progressBar.removeAttribute("value");
+    progress.textContent = "Pliki przesłano. Sprawdzanie modelu…";
+    logActivity("Pliki przesłano; sprawdzam strukturę modelu.");
   };
   request.onload = () => {
     let result;
     try {
       result = JSON.parse(request.responseText);
     } catch {
+      progressBar.hidden = true;
       progress.textContent = "Nie udało się odczytać odpowiedzi dodatku.";
+      logActivity("Błąd: nie udało się odczytać odpowiedzi dodatku.");
       return;
     }
     progress.textContent = result.message;
     progress.style.color = request.status < 400 ? "#176b35" : "#a61b1b";
+    if (request.status < 400) {
+      progressBar.value = 100;
+      logActivity(result.message);
+      logActivity("Usługa Wyoming uruchomi się po wykryciu modelu.");
+    } else {
+      progressBar.hidden = true;
+      logActivity(`Błąd importu: ${result.message}`);
+    }
   };
   request.onerror = () => {
+    progressBar.hidden = true;
     progress.textContent = "Błąd połączenia. Spróbuj ponownie.";
+    logActivity("Błąd połączenia podczas importu.");
   };
   request.send(data);
 });
@@ -384,7 +427,7 @@ class OpenSodaEventHandler(AsyncEventHandler):
                             url="https://github.com/AuroraWright/opensoda",
                         ),
                         installed=True,
-                        version="0.2.6",
+                        version="0.2.7",
                         models=[
                             AsrModel(
                                 name=f"soda-{self.default_lang}",
