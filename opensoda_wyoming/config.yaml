@@ -9,6 +9,7 @@ arch:
   - aarch64
 discovery:
   - wyoming
+hassio_api: true
 startup: services
 boot: auto
 init: false
