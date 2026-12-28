@@ -52,6 +52,17 @@ def find_latest_pack(pack_root: str) -> str:
     return str(max(candidates, key=lambda candidate: candidate[0])[1])
 
 
+def pack_root_from_path(pack_path: str) -> str:
+    path = Path(pack_path)
+    if path.name == "configs" and path.parent.name == "SODAModels":
+        path = path.parent.parent
+    elif path.name == "SODAModels":
+        path = path.parent
+    if _PACK_VERSION.fullmatch(path.name):
+        path = path.parent
+    return str(path)
+
+
 def parse_model_file_path(
     filename: str, requested_version: str
 ) -> tuple[str, PurePosixPath, tuple[str, ...]] | None:
@@ -296,7 +307,7 @@ async def upload_pack(request: web.Request) -> web.Response:
         return web.json_response({"message": "Folder przekracza limit przesyłania 2 GiB."}, status=413)
 
 
-async def run_upload_webui(pack_root: str) -> None:
+async def run_upload_webui(pack_root: str, port: int) -> None:
     app = web.Application(client_max_size=_MAX_UPLOAD_BYTES + 32 * 1024 * 1024)
     app["pack_root"] = pack_root
     app.router.add_get("/", upload_page)
@@ -304,9 +315,9 @@ async def run_upload_webui(pack_root: str) -> None:
 
     runner = web.AppRunner(app)
     await runner.setup()
-    site = web.TCPSite(runner, "0.0.0.0", _UPLOAD_PORT)
+    site = web.TCPSite(runner, "0.0.0.0", port)
     await site.start()
-    _LOGGER.info("Model upload panel started on ingress port %s", _UPLOAD_PORT)
+    _LOGGER.info("Model upload panel started on ingress port %s", port)
     try:
         await asyncio.Event().wait()
     finally:
@@ -345,7 +356,7 @@ class OpenSodaEventHandler(AsyncEventHandler):
                             url="https://github.com/AuroraWright/opensoda",
                         ),
                         installed=True,
-                        version="0.2.3",
+                        version="0.2.4",
                         models=[
                             AsrModel(
                                 name=f"soda-{self.default_lang}",
@@ -449,21 +460,28 @@ class OpenSodaEventHandler(AsyncEventHandler):
 async def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--uri", required=True)
-    parser.add_argument("--pack-root", required=True)
+    parser.add_argument("--language", choices=("pl-PL",), default="pl-PL")
+    pack_group = parser.add_mutually_exclusive_group(required=True)
+    pack_group.add_argument("--pack-root")
+    pack_group.add_argument("--pack")
     parser.add_argument("--domain", default="CAPTION")
     parser.add_argument("--binary", required=True)
+    parser.add_argument("--web-port", type=int, default=_UPLOAD_PORT)
     args = parser.parse_args()
 
+    if not 1 <= args.web_port <= 65535:
+        parser.error("--web-port must be between 1 and 65535")
+    pack_root = args.pack_root or pack_root_from_path(args.pack)
     logging.basicConfig(level=logging.INFO)
     server = AsyncServer.from_uri(args.uri)
     handler = partial(
         OpenSodaEventHandler,
         args.binary,
-        "pl-PL",
-        args.pack_root,
+        args.language,
+        pack_root,
         args.domain,
     )
-    await asyncio.gather(server.run(handler), run_upload_webui(args.pack_root))
+    await asyncio.gather(server.run(handler), run_upload_webui(pack_root, args.web_port))
 
 
 if __name__ == "__main__":
