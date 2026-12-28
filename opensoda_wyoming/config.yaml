@@ -1,5 +1,5 @@
 name: "OpenSODA (Wyoming STT)"
-version: "0.2.13"
+version: "0.2.14"
 slug: "opensoda_wyoming"
 description: "Local Polish STT via Wyoming / Polskie rozpoznawanie mowy (STT) przez Wyoming"
 url: "https://github.com/grzestel/opensoda/tree/main/opensoda_wyoming"
