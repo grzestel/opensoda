@@ -111,7 +111,7 @@ def _upload_page(pack_root: str) -> str:
     except FileNotFoundError:
         current_status = "Nie znaleziono jeszcze polskiego modelu."
 
-    page = """<!doctype html>
+    page = r"""<!doctype html>
 <html lang="pl">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -130,6 +130,18 @@ przy wyborze samego SODAModels wpisz ją poniżej.</p>
   <button type="submit">Importuj folder</button>
 </form>
 <p id="progress" role="status"></p>
+<details>
+  <summary>Gdzie znaleźć folder w Chrome?</summary>
+  <p><strong>Windows:</strong> naciśnij Win+R i wpisz
+  <code>%LOCALAPPDATA%\Google\Chrome\User Data\SODALanguagePacks\pl-PL</code>.</p>
+  <p><strong>macOS:</strong>
+  <code>~/Library/Application Support/Google/Chrome/SODALanguagePacks/pl-PL</code>.</p>
+  <p><strong>Linux:</strong>
+  <code>~/.config/google-chrome/SODALanguagePacks/pl-PL</code>.</p>
+  <p>Otwórz pojedynczy folder wersji, np. <code>1.3071.0</code>. W środku
+  musi być <code>SODAModels</code>. Jeśli nie ma folderu <code>pl-PL</code>,
+  Chrome nie ma pobranego polskiego modelu.</p>
+</details>
 <p>Limit 2 GiB. Model zostanie zapisany w
 <code>/share/soda_models/pl-PL/&lt;wersja&gt;/SODAModels</code>.
 Wybierz folder jednej wersji w <code>pl-PL</code> albo
@@ -333,7 +345,7 @@ class OpenSodaEventHandler(AsyncEventHandler):
                             url="https://github.com/AuroraWright/opensoda",
                         ),
                         installed=True,
-                        version="0.2.0",
+                        version="0.2.1",
                         models=[
                             AsrModel(
                                 name=f"soda-{self.default_lang}",

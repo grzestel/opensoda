@@ -1,5 +1,5 @@
 name: "OpenSODA (Wyoming STT)"
-version: "0.2.0"
+version: "0.2.1"
 slug: "opensoda_wyoming"
 description: "Local STT add-on wrapping opensoda over the Wyoming protocol"
 url: "https://github.com/grzestel/opensoda/tree/main/opensoda_wyoming"
