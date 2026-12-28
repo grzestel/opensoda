@@ -171,6 +171,10 @@ def parse_model_file_path(
         version = requested_version
         prefix = ()
         relative_parts = ("SODAModels", *path.parts)
+    elif len(path.parts) == 1:
+        version = requested_version
+        prefix = ()
+        relative_parts = ("SODAModels", *path.parts)
     else:
         raise ValueError("Wybrany folder musi zawierać katalog SODAModels")
 
