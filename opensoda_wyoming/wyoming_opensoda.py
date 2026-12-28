@@ -136,6 +136,11 @@ def _upload_page(pack_root: str) -> str:
 <p>Wybierz pojedynczy folder wersji (np. <code>1.3071.0</code>) albo sam
 folder <code>SODAModels</code>. Wersja zostanie wykryta automatycznie;
 przy wyborze samego SODAModels wpisz ją poniżej.</p>
+<p><strong>Folder modelu Chrome w Windows:</strong><br>
+<code>%LOCALAPPDATA%\Google\Chrome\User Data\SODALanguagePacks\pl-PL</code></p>
+<p>Otwórz tę lokalizację w Eksploratorze plików, a w panelu wybierz folder
+konkretnej wersji, np. <code>1.3071.0</code>. Jeśli folder <code>pl-PL</code>
+nie istnieje, Chrome nie pobrał jeszcze polskiego modelu.</p>
 <form id="upload-form">
   <input id="model-folder" type="file" webkitdirectory directory multiple required>
   <label>Wersja, jeśli wybrano sam folder SODAModels:
@@ -145,16 +150,11 @@ przy wyborze samego SODAModels wpisz ją poniżej.</p>
 </form>
 <p id="progress" role="status"></p>
 <details>
-  <summary>Gdzie znaleźć folder w Chrome?</summary>
-  <p><strong>Windows:</strong> naciśnij Win+R i wpisz
-  <code>%LOCALAPPDATA%\Google\Chrome\User Data\SODALanguagePacks\pl-PL</code>.</p>
+  <summary>Ścieżki dla macOS i Linux</summary>
   <p><strong>macOS:</strong>
   <code>~/Library/Application Support/Google/Chrome/SODALanguagePacks/pl-PL</code>.</p>
   <p><strong>Linux:</strong>
   <code>~/.config/google-chrome/SODALanguagePacks/pl-PL</code>.</p>
-  <p>Otwórz pojedynczy folder wersji, np. <code>1.3071.0</code>. W środku
-  musi być <code>SODAModels</code>. Jeśli nie ma folderu <code>pl-PL</code>,
-  Chrome nie ma pobranego polskiego modelu.</p>
 </details>
 <p>Limit 2 GiB. Model zostanie zapisany w
 <code>/share/soda_models/pl-PL/&lt;wersja&gt;/SODAModels</code>.
@@ -384,7 +384,7 @@ class OpenSodaEventHandler(AsyncEventHandler):
                             url="https://github.com/AuroraWright/opensoda",
                         ),
                         installed=True,
-                        version="0.2.5",
+                        version="0.2.6",
                         models=[
                             AsrModel(
                                 name=f"soda-{self.default_lang}",
