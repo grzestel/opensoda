@@ -26,7 +26,7 @@ RUN cmake -S . -B build -G Ninja \
 
 RUN python3 -m venv /opt/venv
 ENV PATH="/opt/venv/bin:$PATH"
-RUN pip install --no-cache-dir wyoming
+RUN pip install --no-cache-dir wyoming aiohttp
 
 COPY wyoming_opensoda.py /usr/local/bin/wyoming_opensoda.py
 COPY run.sh /run.sh

@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
 import argparse
 import asyncio
+import html
 import logging
 import os
 import re
+import shutil
 import tempfile
+import uuid
 import wave
 from functools import partial
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
+from aiohttp import web
 from wyoming.asr import Transcribe, Transcript
 from wyoming.audio import AudioChunk, AudioStart, AudioStop
 from wyoming.error import Error
@@ -19,6 +23,12 @@ from wyoming.server import AsyncEventHandler, AsyncServer
 _LOGGER = logging.getLogger(__name__)
 _TRANSCRIPT_LINE = re.compile(r"^\[\s*\d+(?:\.\d+)?\s*-\s*\d+(?:\.\d+)?\]\s*(.*)$")
 _PACK_VERSION = re.compile(r"^\d+(?:\.\d+)*$")
+_MAX_UPLOAD_BYTES = 2 * 1024**3
+_MAX_UPLOAD_FILES = 100_000
+_SHARE_ROOT = Path("/share").resolve()
+_PACK_ROOT = "/share/soda_models/pl-PL"
+_UPLOAD_PORT = 8099
+_PACK_LOCK = asyncio.Lock()
 
 
 def find_latest_pack(pack_root: str) -> str:
@@ -42,12 +52,261 @@ def find_latest_pack(pack_root: str) -> str:
     return str(max(candidates, key=lambda candidate: candidate[0])[1])
 
 
+def parse_model_file_path(
+    filename: str, requested_version: str
+) -> tuple[str, PurePosixPath, tuple[str, ...]] | None:
+    path = PurePosixPath(filename)
+    if (
+        "__MACOSX" in path.parts
+        or path.name.lower() in {".ds_store", "desktop.ini", "thumbs.db"}
+        or path.name.startswith("._")
+    ):
+        return None
+    if (
+        "\\" in filename
+        or "\x00" in filename
+        or any(ord(char) < 32 for char in filename)
+        or path.is_absolute()
+        or any(part in ("..", "") for part in path.parts)
+        or re.match(r"^[A-Za-z]:", filename)
+    ):
+        raise ValueError("Wybrany folder zawiera niebezpieczną ścieżkę")
+
+    model_indexes = [index for index, part in enumerate(path.parts) if part == "SODAModels"]
+    if len(model_indexes) > 1:
+        raise ValueError("Ścieżka zawiera więcej niż jeden folder SODAModels")
+
+    if model_indexes:
+        model_index = model_indexes[0]
+        relative_parts = path.parts[model_index:]
+        if model_index == 0:
+            version = requested_version
+            prefix = ()
+        else:
+            version = path.parts[model_index - 1]
+            prefix = path.parts[: model_index - 1]
+            if prefix and prefix[-1] != "pl-PL":
+                raise ValueError("Wybierz tylko polski folder pl-PL lub jeden folder wersji")
+            if requested_version and requested_version != version:
+                raise ValueError("Podana wersja nie zgadza się z wybranym folderem")
+    elif path.parts and path.parts[0] == "configs":
+        version = requested_version
+        prefix = ()
+        relative_parts = ("SODAModels", *path.parts)
+    else:
+        raise ValueError("Wybrany folder musi zawierać katalog SODAModels")
+
+    if not _PACK_VERSION.fullmatch(version):
+        raise ValueError("Wersja musi być liczbowa, na przykład 1.3071.0")
+    if len(relative_parts) < 2:
+        raise ValueError("Wybrany folder nie zawiera plików SODAModels")
+
+    return version, PurePosixPath(*relative_parts), prefix
+
+
+def _upload_page(pack_root: str) -> str:
+    try:
+        current_version = Path(find_latest_pack(pack_root)).name
+        current_status = f"Zainstalowany model: pl-PL {current_version}"
+    except FileNotFoundError:
+        current_status = "Nie znaleziono jeszcze polskiego modelu."
+
+    page = """<!doctype html>
+<html lang="pl">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OpenSODA — wgraj model</title>
+<body style="font:16px sans-serif;max-width:42rem;margin:2rem auto;padding:0 1rem">
+<h1>Polski model OpenSODA</h1>
+<p>__CURRENT_STATUS__</p>
+<p>Wybierz pojedynczy folder wersji (np. <code>1.3071.0</code>) albo sam
+folder <code>SODAModels</code>. Wersja zostanie wykryta automatycznie;
+przy wyborze samego SODAModels wpisz ją poniżej.</p>
+<form id="upload-form">
+  <input id="model-folder" type="file" webkitdirectory directory multiple required>
+  <label>Wersja, jeśli wybrano sam folder SODAModels:
+    <input id="model-version" type="text" placeholder="1.3071.0">
+  </label>
+  <button type="submit">Importuj folder</button>
+</form>
+<p id="progress" role="status"></p>
+<p>Limit 2 GiB. Model zostanie zapisany w
+<code>/share/soda_models/pl-PL/&lt;wersja&gt;/SODAModels</code>.
+Wybierz folder jednej wersji w <code>pl-PL</code> albo
+<code>SODAModels</code>, nie folder zawierający wiele wersji. Dodatek nie
+pobiera modeli z internetu.</p>
+<script>
+const form = document.getElementById("upload-form");
+const folderInput = document.getElementById("model-folder");
+const versionInput = document.getElementById("model-version");
+const progress = document.getElementById("progress");
+form.addEventListener("submit", (event) => {
+  event.preventDefault();
+  if (!folderInput.files.length) {
+    progress.textContent = "Najpierw wybierz folder modelu.";
+    return;
+  }
+  const data = new FormData();
+  data.append("version", versionInput.value.trim());
+  for (const file of folderInput.files) {
+    data.append("paths", file.webkitRelativePath);
+    data.append("files", file, file.name);
+  }
+  progress.textContent = `Wysyłanie ${folderInput.files.length} plików…`;
+  const request = new XMLHttpRequest();
+  request.open("POST", new URL("upload-folder", window.location.href).toString());
+  request.upload.onprogress = (uploadEvent) => {
+    if (uploadEvent.lengthComputable) {
+      progress.textContent = `Wysyłanie: ${Math.floor(uploadEvent.loaded * 100 / uploadEvent.total)}%`;
+    }
+  };
+  request.onload = () => {
+    let result;
+    try {
+      result = JSON.parse(request.responseText);
+    } catch {
+      progress.textContent = "Nie udało się odczytać odpowiedzi dodatku.";
+      return;
+    }
+    progress.textContent = result.message;
+    progress.style.color = request.status < 400 ? "#176b35" : "#a61b1b";
+  };
+  request.onerror = () => {
+    progress.textContent = "Błąd połączenia. Spróbuj ponownie.";
+  };
+  request.send(data);
+});
+</script>
+</body>
+</html>"""
+    return page.replace("__CURRENT_STATUS__", html.escape(current_status))
+
+
+async def upload_page(request: web.Request) -> web.Response:
+    pack_root = request.app["pack_root"]
+    return web.Response(text=_upload_page(pack_root), content_type="text/html")
+
+
+async def upload_pack(request: web.Request) -> web.Response:
+    pack_root = request.app["pack_root"]
+    try:
+        reader = await request.multipart()
+        version_field = await reader.next()
+        if version_field is None or version_field.name != "version":
+            raise ValueError("Nie podano wersji modelu")
+        requested_version = (await version_field.text()).strip()
+        if requested_version and not _PACK_VERSION.fullmatch(requested_version):
+            raise ValueError("Wersja musi mieć format liczbowy, np. 1.3071.0")
+
+        root = Path(pack_root)
+        root.mkdir(parents=True, exist_ok=True)
+        root = root.resolve()
+        if not root.is_relative_to(_SHARE_ROOT):
+            raise ValueError("Model destination must stay inside the Home Assistant share")
+
+        version = None
+        selected_prefix = None
+        seen_paths = set()
+        upload_size = 0
+        file_count = 0
+        has_configs = False
+        with tempfile.TemporaryDirectory(prefix=".opensoda-upload-", dir=root) as temp_dir:
+            staged_root = Path(temp_dir)
+            while path_field := await reader.next():
+                if path_field.name != "paths" or path_field.filename:
+                    raise ValueError("Nieprawidłowe dane przesyłania folderu")
+                uploaded_path = (await path_field.text()).strip()
+                file_field = await reader.next()
+                if file_field is None or file_field.name != "files" or not file_field.filename:
+                    raise ValueError("Brakuje pliku dla jednej ze ścieżek")
+                file_count += 1
+                if file_count > _MAX_UPLOAD_FILES:
+                    raise ValueError("Wybrany folder zawiera zbyt wiele plików")
+
+                parsed_path = parse_model_file_path(uploaded_path, requested_version)
+                if parsed_path is None:
+                    while await file_field.read_chunk(1024 * 1024):
+                        pass
+                    continue
+                file_version, relative_path, prefix = parsed_path
+                if PurePosixPath(file_field.filename).name != PurePosixPath(uploaded_path).name:
+                    raise ValueError("Plik nie zgadza się ze ścieżką wybranego folderu")
+                if version is not None and (file_version != version or prefix != selected_prefix):
+                    raise ValueError("Wybierz dokładnie jeden folder wersji polskiego modelu")
+                version = file_version
+                selected_prefix = prefix
+                if len(relative_path.parts) > 2 and relative_path.parts[1] == "configs":
+                    has_configs = True
+
+                if relative_path in seen_paths:
+                    raise ValueError("Wybrany folder zawiera powtórzone ścieżki")
+                seen_paths.add(relative_path)
+                output_path = staged_root / version
+                output_path = output_path.joinpath(*relative_path.parts)
+                output_path.parent.mkdir(parents=True, exist_ok=True)
+                with output_path.open("wb") as output_file:
+                    while chunk := await file_field.read_chunk(1024 * 1024):
+                        upload_size += len(chunk)
+                        if upload_size > _MAX_UPLOAD_BYTES:
+                            raise ValueError("Folder przekracza limit przesyłania 2 GiB")
+                        output_file.write(chunk)
+
+            if version is None or not has_configs:
+                raise ValueError("Wybrany folder musi zawierać SODAModels/configs")
+
+            staged_pack = staged_root / version
+            configs_path = staged_pack / "SODAModels" / "configs"
+            if not configs_path.is_dir() or not any(configs_path.iterdir()):
+                raise ValueError("Nie znaleziono plików konfiguracyjnych w SODAModels/configs")
+
+            destination = root / version
+            async with _PACK_LOCK:
+                if destination.is_symlink():
+                    raise ValueError("Docelowy folder modelu nie może być dowiązaniem")
+                if destination.exists():
+                    backup = root / f".opensoda-backup-{uuid.uuid4().hex}"
+                    os.replace(destination, backup)
+                    try:
+                        os.replace(staged_pack, destination)
+                    except OSError:
+                        os.replace(backup, destination)
+                        raise
+                    shutil.rmtree(backup)
+                else:
+                    os.replace(staged_pack, destination)
+
+        message = f"Zaimportowano polski model SODA pl-PL {version}."
+        return web.json_response({"message": message})
+    except (ValueError, OSError) as err:
+        _LOGGER.warning("Model import failed: %s", err)
+        return web.json_response({"message": str(err)}, status=400)
+    except web.HTTPRequestEntityTooLarge:
+        return web.json_response({"message": "Folder przekracza limit przesyłania 2 GiB."}, status=413)
+
+
+async def run_upload_webui(pack_root: str) -> None:
+    app = web.Application(client_max_size=_MAX_UPLOAD_BYTES + 32 * 1024 * 1024)
+    app["pack_root"] = pack_root
+    app.router.add_get("/", upload_page)
+    app.router.add_post("/upload-folder", upload_pack)
+
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "0.0.0.0", _UPLOAD_PORT)
+    await site.start()
+    _LOGGER.info("Model upload panel started on ingress port %s", _UPLOAD_PORT)
+    try:
+        await asyncio.Event().wait()
+    finally:
+        await runner.cleanup()
+
+
 class OpenSodaEventHandler(AsyncEventHandler):
-    def __init__(self, binary: str, default_lang: str, pack_path: str, domain: str, *args, **kwargs):
+    def __init__(self, binary: str, default_lang: str, pack_root: str, domain: str, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.binary = binary
         self.default_lang = default_lang
-        self.pack_path = pack_path
+        self.pack_root = pack_root
         self.domain = domain
         self.audio_bytes = bytearray()
         self.sample_rate = 16000
@@ -56,9 +315,14 @@ class OpenSodaEventHandler(AsyncEventHandler):
 
     async def handle_event(self, event: Event) -> bool:
         if Describe.is_type(event.type):
-            models_path = os.path.join(self.pack_path, "SODAModels")
-            if not os.path.isdir(models_path):
-                models_path = self.pack_path
+            async with _PACK_LOCK:
+                try:
+                    pack_path = find_latest_pack(self.pack_root)
+                except FileNotFoundError:
+                    pack_path = None
+            models_path = os.path.join(pack_path, "SODAModels") if pack_path else ""
+            if pack_path and not os.path.isdir(models_path):
+                models_path = pack_path
             info = Info(
                 asr=[
                     AsrProgram(
@@ -69,7 +333,7 @@ class OpenSodaEventHandler(AsyncEventHandler):
                             url="https://github.com/AuroraWright/opensoda",
                         ),
                         installed=True,
-                        version="0.1.0",
+                        version="0.2.0",
                         models=[
                             AsrModel(
                                 name=f"soda-{self.default_lang}",
@@ -78,7 +342,7 @@ class OpenSodaEventHandler(AsyncEventHandler):
                                     name="Google Chrome SODA pack (local)",
                                     url="https://www.google.com/chrome/",
                                 ),
-                                installed=os.path.isdir(os.path.join(models_path, "configs")),
+                                installed=bool(pack_path and os.path.isdir(os.path.join(models_path, "configs"))),
                                 languages=[self.default_lang],
                                 version="local",
                             )
@@ -122,47 +386,52 @@ class OpenSodaEventHandler(AsyncEventHandler):
     async def _run_transcribe(self) -> str:
         if not self.audio_bytes:
             return ""
+        async with _PACK_LOCK:
+            try:
+                pack_path = find_latest_pack(self.pack_root)
+            except FileNotFoundError as err:
+                raise RuntimeError(str(err)) from err
 
-        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
-            wav_path = tmp.name
+            with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
+                wav_path = tmp.name
 
-        try:
-            with wave.open(wav_path, "wb") as wf:
-                wf.setnchannels(self.channels)
-                wf.setsampwidth(self.sample_width)
-                wf.setframerate(self.sample_rate)
-                wf.writeframes(self.audio_bytes)
+            try:
+                with wave.open(wav_path, "wb") as wf:
+                    wf.setnchannels(self.channels)
+                    wf.setsampwidth(self.sample_width)
+                    wf.setframerate(self.sample_rate)
+                    wf.writeframes(self.audio_bytes)
 
-            cmd = [
-                self.binary,
-                "--pack",
-                self.pack_path,
-                "--domain",
-                self.domain,
-                wav_path,
-            ]
-            proc = await asyncio.create_subprocess_exec(
-                *cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            stdout, stderr = await proc.communicate()
-            if proc.returncode != 0:
-                detail = stderr.decode("utf-8", errors="replace").strip()
-                raise RuntimeError(f"soda_transcribe exited with {proc.returncode}: {detail}")
+                cmd = [
+                    self.binary,
+                    "--pack",
+                    pack_path,
+                    "--domain",
+                    self.domain,
+                    wav_path,
+                ]
+                proc = await asyncio.create_subprocess_exec(
+                    *cmd,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                )
+                stdout, stderr = await proc.communicate()
+                if proc.returncode != 0:
+                    detail = stderr.decode("utf-8", errors="replace").strip()
+                    raise RuntimeError(f"soda_transcribe exited with {proc.returncode}: {detail}")
 
-            output = stdout.decode("utf-8", errors="replace").strip()
-            transcript = [
-                match.group(1).strip()
-                for line in output.splitlines()
-                if (match := _TRANSCRIPT_LINE.match(line))
-            ]
-            if output and not transcript:
-                raise RuntimeError(f"Unexpected soda_transcribe output: {output}")
-            return " ".join(text for text in transcript if text)
-        finally:
-            if os.path.exists(wav_path):
-                os.unlink(wav_path)
+                output = stdout.decode("utf-8", errors="replace").strip()
+                transcript = [
+                    match.group(1).strip()
+                    for line in output.splitlines()
+                    if (match := _TRANSCRIPT_LINE.match(line))
+                ]
+                if output and not transcript:
+                    raise RuntimeError(f"Unexpected soda_transcribe output: {output}")
+                return " ".join(text for text in transcript if text)
+            finally:
+                if os.path.exists(wav_path):
+                    os.unlink(wav_path)
 
 
 async def main() -> None:
@@ -174,21 +443,15 @@ async def main() -> None:
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO)
-    try:
-        pack_path = find_latest_pack(args.pack_root)
-    except FileNotFoundError as err:
-        parser.error(str(err))
-
-    _LOGGER.info("Using Polish SODA pack at %s", pack_path)
     server = AsyncServer.from_uri(args.uri)
     handler = partial(
         OpenSodaEventHandler,
         args.binary,
         "pl-PL",
-        pack_path,
+        args.pack_root,
         args.domain,
     )
-    await server.run(handler)
+    await asyncio.gather(server.run(handler), run_upload_webui(args.pack_root))
 
 
 if __name__ == "__main__":

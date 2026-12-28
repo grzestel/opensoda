@@ -1,5 +1,5 @@
 name: "OpenSODA (Wyoming STT)"
-version: "0.1.0"
+version: "0.2.0"
 slug: "opensoda_wyoming"
 description: "Local STT add-on wrapping opensoda over the Wyoming protocol"
 url: "https://github.com/grzestel/opensoda/tree/main/opensoda_wyoming"
@@ -10,9 +10,13 @@ startup: services
 boot: auto
 init: false
 map:
-  - share:ro
+  - share:rw
 ports:
   10300/tcp: 10300
+ingress: true
+ingress_port: 8099
+panel_icon: mdi:cloud-upload
+panel_title: OpenSODA
 options:
   domain: "CAPTION"
 schema:
