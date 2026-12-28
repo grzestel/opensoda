@@ -22,8 +22,9 @@ Assist. Podczas instalacji dodatek kompiluje rozpoznawarkę ze źródeł.
    Nieprawidłowe pliki zostaną odrzucone; po poprawnej weryfikacji pojawi się
    okno potwierdzenia.
 7. Dodaj integrację **Wyoming Protocol**, używając hosta
-   `core-opensoda-wyoming` i portu `10300`, a następnie wybierz ją jako
-   usługę rozpoznawania mowy dla Assist.
+   `core-opensoda-wyoming` i portu `10300`. W Assist ustaw język polski
+   i wybierz usługę STT `OpenSODA`. Jeśli integracja była już skonfigurowana,
+   przeładuj ją po imporcie modelu, aby odświeżyć obsługiwane języki.
 
 ## Gdzie znaleźć folder modelu Chrome
 

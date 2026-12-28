@@ -24,7 +24,9 @@ recognizer from source when the add-on is installed.
    Invalid files are rejected; a confirmation dialog appears after successful
    validation.
 7. Add the **Wyoming Protocol** integration using host `core-opensoda-wyoming`
-   and port `10300`, then select it as Assist's speech-to-text engine.
+   and port `10300`. In Assist, set the language to Polish and select the
+   `OpenSODA` STT service. If the integration was already configured, reload it
+   after importing the model to refresh its supported languages.
 
 ## Znalezienie folderu modelu w Chrome
 

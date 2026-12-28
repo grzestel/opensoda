@@ -224,6 +224,9 @@ nie istnieje, Chrome nie pobrał jeszcze polskiego modelu.</p>
   <p id="verified-message"></p>
   <p>Dodaj teraz integrację <strong>Wyoming Protocol</strong>, używając hosta
   <code>core-opensoda-wyoming</code> i portu <code>10300</code>.</p>
+  <p>W ustawieniach Asystenta wybierz usługę STT <code>OpenSODA</code> i język
+  polski. Jeśli integracja była już skonfigurowana, przeładuj ją, aby odświeżyć
+  listę obsługiwanych języków.</p>
   <form method="dialog"><button>Kontynuuj</button></form>
 </dialog>
 <dialog id="error-dialog">
@@ -525,14 +528,14 @@ class OpenSodaEventHandler(AsyncEventHandler):
             info = Info(
                 asr=[
                     AsrProgram(
-                        name="opensoda",
+                        name="OpenSODA",
                         description="On-device SODA speech recognition",
                         attribution=Attribution(
                             name="opensoda",
                             url="https://github.com/AuroraWright/opensoda",
                         ),
                         installed=True,
-                        version="0.2.8",
+                        version="0.2.9",
                         models=[
                             AsrModel(
                                 name=f"soda-{self.default_lang}",
@@ -541,8 +544,16 @@ class OpenSodaEventHandler(AsyncEventHandler):
                                     name="Google Chrome SODA pack (local)",
                                     url="https://www.google.com/chrome/",
                                 ),
-                                installed=bool(pack_path and os.path.isdir(os.path.join(models_path, "configs"))),
-                                languages=[self.default_lang],
+                                installed=bool(
+                                    pack_path
+                                    and os.path.isdir(
+                                        os.path.join(models_path, "configs")
+                                    )
+                                ),
+                                languages=[
+                                    self.default_lang.split("-", 1)[0],
+                                    self.default_lang,
+                                ],
                                 version="local",
                             )
                         ],
