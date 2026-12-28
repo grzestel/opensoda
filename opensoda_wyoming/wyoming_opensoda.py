@@ -469,6 +469,7 @@ form.addEventListener("submit", async (event) => {
     progress.textContent = result.message;
     progress.style.color = "#176b35";
     progressBar.value = 100;
+    modelStatus.textContent = `Zainstalowany model: pl-PL ${version}`;
     setInstallProgress(100, result.message);
     logActivity(result.message);
     logActivity("Pliki modelu zostały zweryfikowane i załadowane.");
