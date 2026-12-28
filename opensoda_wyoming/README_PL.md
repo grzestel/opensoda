@@ -17,9 +17,10 @@ Assist. Podczas instalacji dodatek kompiluje rozpoznawarkę ze źródeł.
 5. Kliknij wybór folderu i wskaż folder jednej wersji polskiego pakietu Chrome,
    na przykład `1.3071.0`, w którym znajduje się `SODAModels`. Możesz też
    wybrać bezpośrednio folder `SODAModels` i wpisać jego numer wersji w panelu.
-6. Kliknij **Importuj folder**. Dodatek skopiuje pliki do
-   `/share/soda_models/pl-PL/<wersja>/SODAModels` i automatycznie wykryje
-   najnowszą wersję numeryczną.
+6. Kliknij **Importuj folder**. Dodatek sprawdzi konfigurację rozpoznawania
+   i spróbuje załadować pakiet przez `soda_transcribe` przed zapisaniem go.
+   Nieprawidłowe pliki zostaną odrzucone; po poprawnej weryfikacji pojawi się
+   okno potwierdzenia.
 7. Dodaj integrację **Wyoming Protocol**, używając hosta
    `core-opensoda-wyoming` i portu `10300`, a następnie wybierz ją jako
    usługę rozpoznawania mowy dla Assist.

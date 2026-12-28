@@ -19,9 +19,10 @@ recognizer from source when the add-on is installed.
 5. Click the folder picker and select the Chrome folder for one Polish version
    (for example `1.3071.0`, which contains `SODAModels`). You can also select
    `SODAModels` directly and enter its numeric version in the panel.
-6. Click **Importuj folder**. The add-on copies the files into
-   `/share/soda_models/pl-PL/<version>/SODAModels` and detects the newest
-   numeric version automatically.
+6. Click **Importuj folder**. The add-on checks the expected recognizer
+   configuration and loads the pack with `soda_transcribe` before installing it.
+   Invalid files are rejected; a confirmation dialog appears after successful
+   validation.
 7. Add the **Wyoming Protocol** integration using host `core-opensoda-wyoming`
    and port `10300`, then select it as Assist's speech-to-text engine.
 

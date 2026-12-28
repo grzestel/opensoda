@@ -23,8 +23,14 @@ from wyoming.server import AsyncEventHandler, AsyncServer
 _LOGGER = logging.getLogger(__name__)
 _TRANSCRIPT_LINE = re.compile(r"^\[\s*\d+(?:\.\d+)?\s*-\s*\d+(?:\.\d+)?\]\s*(.*)$")
 _PACK_VERSION = re.compile(r"^\d+(?:\.\d+)*$")
+_RECOGNIZER_CONFIGS = (
+    "ONDEVICE_LARGE_CONTINUOUS",
+    "ONDEVICE_MEDIUM_CONTINUOUS",
+    "ONDEVICE_SMALL_CONTINUOUS",
+)
 _MAX_UPLOAD_BYTES = 2 * 1024**3
 _MAX_UPLOAD_FILES = 100_000
+_MODEL_VALIDATION_TIMEOUT = 120
 _SHARE_ROOT = Path("/share").resolve()
 _PACK_ROOT = "/share/soda_models/pl-PL"
 _UPLOAD_PORT = 8099
@@ -61,6 +67,65 @@ def pack_root_from_path(pack_path: str) -> str:
     if _PACK_VERSION.fullmatch(path.name):
         path = path.parent
     return str(path)
+
+
+def validate_model_pack_structure(pack_path: Path) -> None:
+    configs_path = pack_path / "SODAModels" / "configs"
+    if not configs_path.is_dir():
+        raise ValueError("Brakuje folderu SODAModels/configs")
+
+    for name in _RECOGNIZER_CONFIGS:
+        config_path = configs_path / f"{name}.config"
+        if config_path.is_file() and config_path.stat().st_size > 0:
+            return
+
+    raise ValueError(
+        "Brakuje konfiguracji rozpoznawania mowy ONDEVICE_*_CONTINUOUS.config"
+    )
+
+
+async def validate_model_pack(binary: str, domain: str, pack_path: Path) -> None:
+    validate_model_pack_structure(pack_path)
+    with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as temp_wav:
+        wav_path = temp_wav.name
+
+    try:
+        with wave.open(wav_path, "wb") as wav:
+            wav.setnchannels(1)
+            wav.setsampwidth(2)
+            wav.setframerate(16000)
+            wav.writeframes(b"\x00\x00" * 1600)
+
+        process = await asyncio.create_subprocess_exec(
+            binary,
+            "--pack",
+            str(pack_path),
+            "--domain",
+            domain,
+            wav_path,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        try:
+            _, stderr = await asyncio.wait_for(
+                process.communicate(), timeout=_MODEL_VALIDATION_TIMEOUT
+            )
+        except asyncio.TimeoutError as err:
+            process.kill()
+            await process.wait()
+            raise ValueError("Weryfikacja modelu przekroczyła limit czasu") from err
+
+        if process.returncode:
+            detail = stderr.decode("utf-8", errors="replace").strip()
+            if len(detail) > 500:
+                detail = detail[:500] + "…"
+            message = f"OpenSODA nie może załadować tego modelu (kod {process.returncode})"
+            if detail:
+                message = f"{message}: {detail}"
+            raise ValueError(message)
+    finally:
+        if os.path.exists(wav_path):
+            os.unlink(wav_path)
 
 
 def parse_model_file_path(
@@ -154,6 +219,18 @@ nie istnieje, Chrome nie pobrał jeszcze polskiego modelu.</p>
 <h2>Log działania dodatku</h2>
 <pre id="activity-log" role="log" aria-live="polite"
   style="max-height:12rem;overflow:auto;white-space:pre-wrap;background:#f6f8fa;padding:0.75rem"></pre>
+<dialog id="verified-dialog">
+  <h2>Model zweryfikowany</h2>
+  <p id="verified-message"></p>
+  <p>Dodaj teraz integrację <strong>Wyoming Protocol</strong>, używając hosta
+  <code>core-opensoda-wyoming</code> i portu <code>10300</code>.</p>
+  <form method="dialog"><button>Kontynuuj</button></form>
+</dialog>
+<dialog id="error-dialog">
+  <h2>Nie udało się zaimportować modelu</h2>
+  <p id="error-message"></p>
+  <form method="dialog"><button>Wróć do wyboru folderu</button></form>
+</dialog>
 <details>
   <summary>Ścieżki dla macOS i Linux</summary>
   <p><strong>macOS:</strong>
@@ -174,10 +251,18 @@ const progressBar = document.getElementById("upload-progress");
 const progress = document.getElementById("progress");
 const activityLog = document.getElementById("activity-log");
 const modelStatus = document.getElementById("model-status");
+const verifiedDialog = document.getElementById("verified-dialog");
+const verifiedMessage = document.getElementById("verified-message");
+const errorDialog = document.getElementById("error-dialog");
+const errorMessage = document.getElementById("error-message");
 function logActivity(message) {
   const timestamp = new Date().toLocaleTimeString("pl-PL");
   activityLog.textContent += `[${timestamp}] ${message}\n`;
   activityLog.scrollTop = activityLog.scrollHeight;
+}
+function showError(message) {
+  errorMessage.textContent = message;
+  errorDialog.showModal();
 }
 logActivity("Panel importu gotowy.");
 logActivity(modelStatus.textContent);
@@ -186,6 +271,7 @@ form.addEventListener("submit", (event) => {
   if (!folderInput.files.length) {
     progress.textContent = "Najpierw wybierz folder modelu.";
     logActivity("Nie rozpoczęto importu: nie wybrano folderu.");
+    showError("Najpierw wybierz folder modelu z Chrome.");
     return;
   }
   const data = new FormData();
@@ -214,8 +300,8 @@ form.addEventListener("submit", (event) => {
   };
   request.upload.onload = () => {
     progressBar.removeAttribute("value");
-    progress.textContent = "Pliki przesłano. Sprawdzanie modelu…";
-    logActivity("Pliki przesłano; sprawdzam strukturę modelu.");
+    progress.textContent = "Pliki przesłano. Sprawdzanie i ładowanie modelu…";
+    logActivity("Pliki przesłano; sprawdzam konfigurację i ładuję model.");
   };
   request.onload = () => {
     let result;
@@ -225,6 +311,7 @@ form.addEventListener("submit", (event) => {
       progressBar.hidden = true;
       progress.textContent = "Nie udało się odczytać odpowiedzi dodatku.";
       logActivity("Błąd: nie udało się odczytać odpowiedzi dodatku.");
+      showError("Nie udało się odczytać odpowiedzi dodatku.");
       return;
     }
     progress.textContent = result.message;
@@ -232,16 +319,20 @@ form.addEventListener("submit", (event) => {
     if (request.status < 400) {
       progressBar.value = 100;
       logActivity(result.message);
-      logActivity("Usługa Wyoming uruchomi się po wykryciu modelu.");
+      logActivity("Pliki modelu zostały zweryfikowane i załadowane.");
+      verifiedMessage.textContent = result.message;
+      verifiedDialog.showModal();
     } else {
       progressBar.hidden = true;
       logActivity(`Błąd importu: ${result.message}`);
+      showError(result.message);
     }
   };
   request.onerror = () => {
     progressBar.hidden = true;
     progress.textContent = "Błąd połączenia. Spróbuj ponownie.";
     logActivity("Błąd połączenia podczas importu.");
+    showError("Błąd połączenia podczas importu. Spróbuj ponownie.");
   };
   request.send(data);
 });
@@ -327,6 +418,11 @@ async def upload_pack(request: web.Request) -> web.Response:
             configs_path = staged_pack / "SODAModels" / "configs"
             if not configs_path.is_dir() or not any(configs_path.iterdir()):
                 raise ValueError("Nie znaleziono plików konfiguracyjnych w SODAModels/configs")
+            await validate_model_pack(
+                request.app["binary"],
+                request.app["domain"],
+                staged_pack,
+            )
 
             destination = root / version
             async with _PACK_LOCK:
@@ -344,18 +440,24 @@ async def upload_pack(request: web.Request) -> web.Response:
                 else:
                     os.replace(staged_pack, destination)
 
-        message = f"Zaimportowano polski model SODA pl-PL {version}."
+        _LOGGER.info(
+            "Pliki modelu pl-PL %s zostały zweryfikowane i załadowane",
+            version,
+        )
+        message = f"Zaimportowano i zweryfikowano polski model SODA pl-PL {version}."
         return web.json_response({"message": message})
     except (ValueError, OSError) as err:
-        _LOGGER.warning("Model import failed: %s", err)
+        _LOGGER.warning("Import modelu nie powiódł się: %s", err)
         return web.json_response({"message": str(err)}, status=400)
     except web.HTTPRequestEntityTooLarge:
         return web.json_response({"message": "Folder przekracza limit przesyłania 2 GiB."}, status=413)
 
 
-async def run_upload_webui(pack_root: str, port: int) -> None:
+async def run_upload_webui(pack_root: str, port: int, binary: str, domain: str) -> None:
     app = web.Application(client_max_size=_MAX_UPLOAD_BYTES + 32 * 1024 * 1024)
     app["pack_root"] = pack_root
+    app["binary"] = binary
+    app["domain"] = domain
     app.router.add_get("/", upload_page)
     app.router.add_post("/upload-folder", upload_pack)
 
@@ -384,13 +486,16 @@ async def run_wyoming_when_pack_available(
         if pack_path is None:
             if not waiting_logged:
                 _LOGGER.info(
-                    "Waiting for a Polish SODA model; import it through the OpenSODA panel"
+                    "Brak polskiego pakietu SODA; zaimportuj go przez panel OpenSODA"
                 )
                 waiting_logged = True
             await asyncio.sleep(2)
             continue
 
-        _LOGGER.info("Polish SODA model found at %s; starting Wyoming server", pack_path)
+        _LOGGER.info(
+            "Znaleziono polski pakiet SODA w %s; uruchamiam serwer Wyoming",
+            pack_path,
+        )
         await server.run(handler)
         return
 
@@ -427,7 +532,7 @@ class OpenSodaEventHandler(AsyncEventHandler):
                             url="https://github.com/AuroraWright/opensoda",
                         ),
                         installed=True,
-                        version="0.2.7",
+                        version="0.2.8",
                         models=[
                             AsrModel(
                                 name=f"soda-{self.default_lang}",
@@ -554,7 +659,7 @@ async def main() -> None:
     )
     await asyncio.gather(
         run_wyoming_when_pack_available(server, handler, pack_root),
-        run_upload_webui(pack_root, args.web_port),
+        run_upload_webui(pack_root, args.web_port, args.binary, args.domain),
     )
 
 
