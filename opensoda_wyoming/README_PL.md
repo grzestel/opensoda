@@ -4,7 +4,8 @@
 
 Ten dodatek udostępnia [opensoda](https://github.com/AuroraWright/opensoda)
 jako usługę rozpoznawania mowy (STT) przez protokół Wyoming dla Home Assistant
-Assist. Podczas instalacji dodatek kompiluje rozpoznawarkę ze źródeł.
+Assist. Korzysta z gotowych obrazów kontenera dla `amd64` i `aarch64`, dlatego
+Home Assistant pobiera obraz zamiast kompilować rozpoznawarkę na urządzeniu.
 
 ## Instalacja
 

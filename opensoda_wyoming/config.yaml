@@ -3,6 +3,7 @@ version: "0.2.10"
 slug: "opensoda_wyoming"
 description: "Local Polish STT via Wyoming / Polskie rozpoznawanie mowy (STT) przez Wyoming"
 url: "https://github.com/grzestel/opensoda/tree/main/opensoda_wyoming"
+image: "ghcr.io/grzestel/opensoda-wyoming-{arch}"
 arch:
   - amd64
   - aarch64

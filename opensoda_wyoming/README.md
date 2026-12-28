@@ -5,8 +5,9 @@
 Polski: [Instrukcja dodatku po polsku](README_PL.md).
 
 This add-on exposes [opensoda](https://github.com/AuroraWright/opensoda) as a
-Wyoming speech-to-text service for Home Assistant Assist. It builds the
-recognizer from source when the add-on is installed.
+Wyoming speech-to-text service for Home Assistant Assist. It uses prebuilt
+container images for `amd64` and `aarch64`, so Home Assistant downloads the
+image instead of compiling the recognizer on the device.
 
 ## Install
 
