@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 import argparse
 import asyncio
+import html
 import logging
 import os
 import re
 import shutil
 import tempfile
 import time
+import uuid
 import wave
 from functools import partial
 from pathlib import Path, PurePosixPath
@@ -14,1009 +16,805 @@ from pathlib import Path, PurePosixPath
 from aiohttp import web
 from wyoming.asr import Transcribe, Transcript
 from wyoming.audio import AudioChunk, AudioStart, AudioStop
+from wyoming.error import Error
 from wyoming.event import Event
 from wyoming.info import AsrModel, AsrProgram, Attribution, Describe, Info
 from wyoming.server import AsyncEventHandler, AsyncServer
 
 _LOGGER = logging.getLogger(__name__)
-_PL_ROOT = Path("/share/soda_models/pl-PL")
-_VERSION_RE = re.compile(r"^[0-9]+(\.[0-9]+){0,4}$")
-_TRANSCRIPT_RE = re.compile(r"^\[\s*\d+(?:\.\d*)?\s+-\s+\d+(?:\.\d*)?\]\s*(.*)$")
-_MAX_IMPORT_BYTES = 2 * 1024 * 1024 * 1024
-_UPLOAD_CHUNK_BYTES = 8 * 1024 * 1024
-_MAX_UPLOAD_REQUEST_BYTES = 10 * 1024 * 1024
-
-HTML_PAGE = """<!doctype html>
-<html lang="pl">
-<head>
-  <meta charset="utf-8" />
-  <title>Polski model OpenSODA</title>
-  <style>
-    body { font-family: system-ui, sans-serif; max-width: 720px; margin: 2rem auto; padding: 0 1rem; }
-    .box { border: 1px solid #cbd5e1; border-radius: 8px; padding: 1rem; margin-top: 1rem; }
-    label { display: block; margin: 0.75rem 0 0.25rem; font-weight: 600; }
-    progress { width: 100%; height: 20px; margin-top: 0.75rem; }
-    #status { border-left: 4px solid #2563eb; padding: 0.75rem; margin-top: 1rem; white-space: pre-line; }
-    #status.error { border-color: #dc2626; background: #fef2f2; }
-    #status.success { border-color: #16a34a; background: #f0fdf4; }
-    dialog { width: min(720px, calc(100% - 2rem)); border: 1px solid #94a3b8; border-radius: 8px; }
-    dialog::backdrop { background: rgb(15 23 42 / 65%); }
-    #install-log { max-height: 45vh; }
-    pre { background: #0f172a; color: #e2e8f0; padding: 0.75rem; border-radius: 6px; white-space: pre-wrap; max-height: 320px; overflow: auto; }
-  </style>
-</head>
-<body>
-  <h1>Polski model OpenSODA</h1>
-  <p>Wybierz folder wersji (np. <code>1.3071.0</code> zawierający <code>SODAModels</code>) albo sam folder <code>SODAModels</code>. Pliki są wysyłane po kolei do <code>/share/soda_models/pl-PL</code>.</p>
-  <form id="import-form" class="box">
-    <label for="version">Wersja (gdy wybierzesz sam folder SODAModels)</label>
-    <input id="version" name="version" type="text" value="1.3071.0" pattern="[0-9]+(\\.[0-9]+){0,4}" />
-
-    <label for="folder">Folder modelu</label>
-    <input id="folder" type="file" webkitdirectory directory multiple required />
-
-    <div style="margin-top: 1rem;">
-      <button id="submit-btn" type="submit">Importuj folder</button>
-    </div>
-    <progress id="prog" value="0" max="100"></progress>
-    <div id="pct">0%</div>
-  </form>
-  <div id="status" role="status" aria-live="polite">Gotowe. Wybierz folder pakietu modelu.</div>
-  <h3>Log importu i instalacji</h3>
-  <p>Szczegółowy log serwera jest dostępny w Home Assistant w logach dodatku.</p>
-  <pre id="log">Panel importu gotowy.</pre>
-  <dialog id="install-dialog" aria-labelledby="install-title">
-    <h2 id="install-title">Import i instalacja modelu</h2>
-    <p id="install-phase">Przygotowuję import.</p>
-    <progress id="install-progress" value="0" max="100"></progress>
-    <div id="install-percent">0%</div>
-    <pre id="install-log">Oczekiwanie na rozpoczęcie.</pre>
-    <button id="close-install" type="button" disabled>Zamknij</button>
-  </dialog>
-  <script>
-    const form = document.getElementById('import-form');
-    const logEl = document.getElementById('log');
-    const progEl = document.getElementById('prog');
-    const pctEl = document.getElementById('pct');
-    const btnEl = document.getElementById('submit-btn');
-    const statusEl = document.getElementById('status');
-    const installDialog = document.getElementById('install-dialog');
-    const installPhaseEl = document.getElementById('install-phase');
-    const installProgressEl = document.getElementById('install-progress');
-    const installPercentEl = document.getElementById('install-percent');
-    const installLogEl = document.getElementById('install-log');
-    const closeInstallBtn = document.getElementById('close-install');
-    const chunkSize = 8 * 1024 * 1024;
-    let serverLogCount = 0;
-
-    const log = (msg) => {
-      const t = new Date().toTimeString().slice(0, 8);
-      const line = `[${t}] ${msg}`;
-      logEl.textContent += `\\n${line}`;
-      logEl.scrollTop = logEl.scrollHeight;
-      installLogEl.textContent += `\\n${line}`;
-      installLogEl.scrollTop = installLogEl.scrollHeight;
-    };
-
-    const setInstallProgress = (value, message) => {
-      const percent = Math.max(0, Math.min(100, Math.round(value)));
-      installProgressEl.value = percent;
-      installPercentEl.textContent = `${percent}%`;
-      if (message) installPhaseEl.textContent = message;
-    };
-
-    const setStatus = (title, happened, notHappened, state) => {
-      statusEl.textContent = `${title}\\nCo się stało: ${happened}\\nCo się nie stało: ${notHappened}`;
-      statusEl.className = state || '';
-      statusEl.setAttribute('role', state === 'error' ? 'alert' : 'status');
-    };
-
-    const post = async (url, options) => {
-      let response;
-      let body;
-      try {
-        response = await fetch(url, options);
-        body = await response.text();
-      } catch (cause) {
-        const error = new Error(`Brak odpowiedzi z dodatku: ${cause.message}`);
-        error.networkError = true;
-        throw error;
-      }
-
-      let result;
-      try {
-        result = JSON.parse(body);
-      } catch {
-        result = { message: body || response.statusText };
-      }
-      if (!response.ok || result.ok === false) {
-        const error = new Error(result.message || `HTTP ${response.status}`);
-        error.result = result;
-        error.status = response.status;
-        throw error;
-      }
-      return result;
-    };
-
-    const syncInstallStatus = async (sessionId) => {
-      const status = await post(
-        `./import-status?session=${encodeURIComponent(sessionId)}`,
-        { method: 'GET' }
-      );
-      if (!status.available) return null;
-      setInstallProgress(status.progress, status.message);
-      while (serverLogCount < status.logs.length) {
-        log(`SERWER: ${status.logs[serverLogCount]}`);
-        serverLogCount++;
-      }
-      return status;
-    };
-
-    closeInstallBtn.addEventListener('click', () => installDialog.close());
-    installDialog.addEventListener('cancel', (event) => {
-      if (btnEl.disabled) event.preventDefault();
-    });
-
-    form.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const files = Array.from(document.getElementById('folder').files || []);
-      if (!files.length) {
-        const message = 'Wybrany folder nie zawiera plików.';
-        setStatus('Nie rozpoczęto importu', message, 'Wysyłanie i instalacja nie zostały rozpoczęte.', 'error');
-        log(`BŁĄD: ${message}`);
-        return;
-      }
-
-      const version = document.getElementById('version').value.trim() || '1.3071.0';
-      const sessionId = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-      const totalBytes = files.reduce((total, file) => total + file.size, 0);
-      let completedBytes = 0;
-      let finalizationStarted = false;
-      let stopStatusPolling = false;
-      let latestInstallStatus = null;
-      let statusPoll = null;
-      let statusPollErrorLogged = false;
-
-      btnEl.disabled = true;
-      closeInstallBtn.disabled = true;
-      serverLogCount = 0;
-      installLogEl.textContent = '';
-      setInstallProgress(0, 'Rozpoczynam przesyłanie plików.');
-      if (typeof installDialog.showModal === 'function') installDialog.showModal();
-      else installDialog.setAttribute('open', '');
-      progEl.value = 0;
-      pctEl.textContent = '0%';
-      setStatus(
-        'Trwa przesyłanie plików',
-        `Wybrano ${files.length} plików (${totalBytes} B).`,
-        'Pakiet nie jest jeszcze instalowany ani aktywowany.',
-        ''
-      );
-      log(`Rozpoczęto przesyłanie ${files.length} plików (sesja ${sessionId}).`);
-
-      try {
-        for (let i = 0; i < files.length; i++) {
-          const file = files[i];
-          const relPath = file.webkitRelativePath || file.name;
-          const chunkCount = Math.max(1, Math.ceil(file.size / chunkSize));
-          for (let chunkIndex = 0; chunkIndex < chunkCount; chunkIndex++) {
-            const offset = chunkIndex * chunkSize;
-            const chunk = file.slice(offset, Math.min(offset + chunkSize, file.size));
-            const fd = new FormData();
-            fd.append('session', sessionId);
-            fd.append('version', version);
-            fd.append('path', relPath);
-            fd.append('offset', String(offset));
-            fd.append('file_size', String(file.size));
-            fd.append('chunk_size', String(chunk.size));
-            fd.append('file', chunk, file.name);
-
-            await post('./upload-file', { method: 'POST', body: fd });
-            completedBytes += chunk.size;
-            const progress = totalBytes
-              ? (completedBytes / totalBytes) * 100
-              : ((i + (chunkIndex + 1) / chunkCount) / files.length) * 100;
-            const pct = Math.round(progress);
-            progEl.value = pct;
-            pctEl.textContent = `${pct}% (${i + 1}/${files.length})`;
-            setInstallProgress(progress * 0.8, `Wysyłam plik ${i + 1}/${files.length}: ${relPath}`);
-            log(`Wysłano fragment ${chunkIndex + 1}/${chunkCount}: ${relPath} (${chunk.size} B).`);
-          }
-          log(`Plik ${i + 1}/${files.length} przesłany: ${relPath}`);
-        }
-
-        log(`Przesłano ${completedBytes} B. Rozpoczynam sprawdzanie i instalację.`);
-        setStatus(
-          'Pliki przesłane; trwa instalacja',
-          `Serwer odebrał ${completedBytes} B w ${files.length} plikach.`,
-          'Wynik instalacji nie jest jeszcze potwierdzony.',
-          ''
-        );
-        setInstallProgress(80, 'Serwer sprawdza pakiet przed instalacją.');
-        finalizationStarted = true;
-        statusPoll = (async () => {
-          while (!stopStatusPolling) {
-            try {
-              latestInstallStatus = await syncInstallStatus(sessionId);
-              statusPollErrorLogged = false;
-              if (latestInstallStatus?.complete) return latestInstallStatus;
-            } catch (statusError) {
-              if (!statusPollErrorLogged) {
-                log(`Nie udało się odczytać bieżącego statusu: ${statusError.message}`);
-                statusPollErrorLogged = true;
-              }
-            }
-            await new Promise((resolve) => setTimeout(resolve, 500));
-          }
-          return latestInstallStatus;
-        })();
-        const result = await post('./finalize-import', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ session: sessionId, version }),
-        });
-        try {
-          latestInstallStatus = await syncInstallStatus(sessionId);
-        } catch (statusError) {
-          log(`Instalacja odpowiedziała sukcesem, ale nie udało się pobrać logów serwera: ${statusError.message}`);
-        }
-        stopStatusPolling = true;
-        if (statusPoll) await statusPoll;
-        setStatus(
-          'Instalacja zakończona',
-          result.happened,
-          result.not_happened,
-          'success'
-        );
-        log(`INSTALACJA ZAKOŃCZONA: ${result.message}`);
-        log(`Wykonano: ${result.happened}`);
-        log(`Niewykonano: ${result.not_happened}`);
-        setInstallProgress(100, result.message);
-      } catch (err) {
-        log(`BŁĄD: ${err.message}`);
-        if (err.result) {
-          log(`Wykonano: ${err.result.happened || 'Serwer zgłosił błąd; szczegóły są niepełne.'}`);
-          log(`Niewykonano: ${err.result.not_happened || 'Sprawdź log serwera dodatku.'}`);
-          if (err.result.next_step) log(`Dalej: ${err.result.next_step}`);
-        }
-
-        if (!finalizationStarted) {
-          try {
-            const cleanup = await post('./cancel-import', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ session: sessionId }),
-            });
-            const happened = err.result?.happened || err.message;
-            const staged = cleanup.staging_clear
-              ? cleanup.staging_removed
-                ? 'Niepełne pliki tymczasowe zostały usunięte.'
-                : 'Nie pozostały pliki tymczasowe z tej sesji.'
-              : 'Nie udało się potwierdzić usunięcia plików tymczasowych.';
-            const notHappened = cleanup.staging_clear
-              ? 'Instalacja i aktywacja pakietu nie zostały rozpoczęte; aktywny model pozostał bez zmian.'
-              : 'Instalacja nie została rozpoczęta; aktywny model pozostał bez zmian, ale dane tymczasowe mogą pozostać.';
-            setStatus('Import przerwany', `${happened}\\n${staged}`, notHappened, 'error');
-            log(staged);
-            log(notHappened);
-          } catch (cleanupError) {
-            setStatus(
-              'Nie udało się potwierdzić stanu importu',
-              err.result?.happened || err.message,
-              'Instalacja nie została rozpoczęta. Nie udało się potwierdzić usunięcia plików tymczasowych; sprawdź log serwera dodatku.',
-              'error'
-            );
-            log(`BŁĄD CZYSZCZENIA: ${cleanupError.message}`);
-          }
-        } else if (err.result) {
-          try {
-            latestInstallStatus = await syncInstallStatus(sessionId);
-          } catch (statusError) {
-            log(`Nie udało się pobrać końcowego statusu instalacji: ${statusError.message}`);
-          }
-          stopStatusPolling = true;
-          if (statusPoll) await statusPoll;
-          setStatus(
-            'Instalacja nie powiodła się',
-            err.result.happened || err.message,
-            err.result.not_happened || 'Sprawdź log serwera dodatku, aby potwierdzić stan aktywnego pakietu.',
-            'error'
-          );
-        } else {
-          try {
-            latestInstallStatus = await syncInstallStatus(sessionId);
-          } catch (statusError) {
-            log(`Nie udało się pobrać końcowego statusu instalacji: ${statusError.message}`);
-          }
-          stopStatusPolling = true;
-          if (statusPoll) await statusPoll;
-          if (latestInstallStatus?.complete && !latestInstallStatus.error) {
-            setStatus(
-              'Instalacja zakończona; odpowiedź HTTP nie dotarła',
-              latestInstallStatus.message,
-              'Nie udało się potwierdzić odpowiedzi przeglądarki; serwer zapisał sukces instalacji.',
-              'success'
-            );
-            setInstallProgress(100, latestInstallStatus.message);
-          } else if (latestInstallStatus?.complete && latestInstallStatus.error) {
-            setStatus(
-              'Instalacja nie powiodła się',
-              latestInstallStatus.message,
-              'Serwer zapisał błąd instalacji; sprawdź szczegóły w logu powyżej.',
-              'error'
-            );
-          } else {
-            setStatus(
-              'Brak potwierdzenia wyniku instalacji',
-              'Żądanie finalizacji zostało wysłane, ale odpowiedź dodatku nie dotarła.',
-              'Nie można potwierdzić, czy nowy pakiet został aktywowany. Sprawdź log serwera dodatku przed ponowną próbą.',
-              'error'
-            );
-            log('WYNIK NIEZNANY: sprawdź log serwera dodatku przed ponowieniem instalacji.');
-          }
-        }
-      } finally {
-        stopStatusPolling = true;
-        closeInstallBtn.disabled = false;
-        btnEl.disabled = false;
-      }
-    });
-  </script>
-</body>
-</html>
-"""
+_TRANSCRIPT_LINE = re.compile(r"^\[\s*\d+(?:\.\d+)?\s*-\s*\d+(?:\.\d+)?\]\s*(.*)$")
+_PACK_VERSION = re.compile(r"^\d+(?:\.\d+)*$")
+_RECOGNIZER_CONFIGS = (
+    "ONDEVICE_LARGE_CONTINUOUS",
+    "ONDEVICE_MEDIUM_CONTINUOUS",
+    "ONDEVICE_SMALL_CONTINUOUS",
+)
+_MAX_UPLOAD_BYTES = 2 * 1024**3
+_MAX_UPLOAD_FILES = 100_000
+_UPLOAD_CHUNK_BYTES = 8 * 1024**2
+_MODEL_VALIDATION_TIMEOUT = 120
+_SHARE_ROOT = Path("/share").resolve()
+_PACK_ROOT = "/share/soda_models/pl-PL"
+_UPLOAD_PORT = 8099
+_PACK_LOCK = asyncio.Lock()
 
 
-def _sanitize_rel_path(raw: str) -> PurePosixPath:
-    norm = raw.replace("\\", "/").lstrip("/")
-    p = PurePosixPath(norm)
-    if not p.parts or any(part in ("", ".", "..") for part in p.parts):
-        raise ValueError(f"Nieprawidłowa ścieżka: {raw}")
-    return p
+def find_latest_pack(pack_root: str) -> str:
+    candidates = []
+    for configs_path in Path(pack_root).glob("*/SODAModels/configs"):
+        if not configs_path.is_dir():
+            continue
+
+        pack_path = configs_path.parent.parent
+        version = pack_path.name
+        if _PACK_VERSION.fullmatch(version):
+            version_key = tuple(int(part) for part in version.split("."))
+            candidates.append((version_key, pack_path))
+
+    if not candidates:
+        raise FileNotFoundError(
+            f"No Polish SODA pack found under {pack_root}; expected "
+            "<version>/SODAModels/configs"
+        )
+
+    return str(max(candidates, key=lambda candidate: candidate[0])[1])
 
 
-def _session_stage_dir(session: str) -> Path:
-    safe = re.sub(r"[^A-Za-z0-9_-]", "", session)
-    if not safe:
-        raise ValueError("Nieprawidłowy identyfikator sesji.")
-    base = _PL_ROOT / ".staging"
-    base.mkdir(parents=True, exist_ok=True)
-    return base / safe
+def pack_root_from_path(pack_path: str) -> str:
+    path = Path(pack_path)
+    if path.name == "configs" and path.parent.name == "SODAModels":
+        path = path.parent.parent
+    elif path.name == "SODAModels":
+        path = path.parent
+    if _PACK_VERSION.fullmatch(path.name):
+        path = path.parent
+    return str(path)
 
 
-def _cleanup_abandoned_staging() -> None:
-    base = _PL_ROOT / ".staging"
-    if not base.exists():
-        return
-    cutoff = time.time() - (24 * 60 * 60)
-    for stage_dir in base.iterdir():
-        if stage_dir.is_dir() and stage_dir.stat().st_mtime < cutoff:
-            shutil.rmtree(stage_dir, ignore_errors=True)
+def validate_model_pack_structure(pack_path: Path) -> None:
+    configs_path = pack_path / "SODAModels" / "configs"
+    if not configs_path.is_dir():
+        raise ValueError("Brakuje folderu SODAModels/configs")
 
+    for name in _RECOGNIZER_CONFIGS:
+        config_path = configs_path / f"{name}.config"
+        if config_path.is_file() and config_path.stat().st_size > 0:
+            return
 
-def _directory_has_nonempty_file(directory: Path) -> bool:
-    return any(
-        path.is_file() and not path.is_symlink() and path.stat().st_size > 0
-        for path in directory.rglob("*")
+    raise ValueError(
+        "Brakuje konfiguracji rozpoznawania mowy ONDEVICE_*_CONTINUOUS.config"
     )
 
 
-def _discard_import_session(request: web.Request, session: str) -> bool:
-    staging_clear = True
-    if session:
-        try:
-            stage_dir = _session_stage_dir(session)
-            if stage_dir.exists():
-                shutil.rmtree(stage_dir, ignore_errors=True)
-            staging_clear = not stage_dir.exists()
-            if not staging_clear:
-                _LOGGER.warning("Staging directory remains for import session %s", session)
-        except ValueError:
-            staging_clear = False
-        except OSError:
-            _LOGGER.exception("Could not clear staging directory for session %s", session)
-            staging_clear = False
-        request.app["session_bytes"].pop(session, None)
-        for key in [key for key in request.app["session_files"] if key[0] == session]:
-            del request.app["session_files"][key]
-    return staging_clear
-
-
-def _error_response(
-    status: int,
-    stage: str,
-    message: str,
-    happened: str,
-    not_happened: str,
-    next_step: str,
-    details: dict | None = None,
-) -> web.Response:
-    result = {
-        "ok": False,
-        "stage": stage,
-        "message": message,
-        "happened": happened,
-        "not_happened": not_happened,
-        "next_step": next_step,
-    }
-    if details:
-        result.update(details)
-    return web.json_response(result, status=status)
-
-
-def _record_install_status(
-    app: web.Application,
-    session: str,
-    stage: str,
-    progress: int,
-    message: str,
-    *,
-    complete: bool = False,
-    error: bool = False,
-) -> None:
-    statuses = app["install_status"]
-    now = time.time()
-    for key in [key for key, value in statuses.items()
-                if value["complete"] and now - value["updated_at"] > 3600]:
-        del statuses[key]
-
-    status = statuses.setdefault(session, {"logs": [], "complete": False})
-    status.update(
-        {
-            "stage": stage,
-            "progress": progress,
-            "message": message,
-            "complete": complete,
-            "error": error,
-            "updated_at": now,
-        }
-    )
-    status["logs"].append(message)
-    status["logs"] = status["logs"][-100:]
-    if error:
-        _LOGGER.warning("Install session %s [%s]: %s", session, stage, message)
-    else:
-        _LOGGER.info("Install session %s [%s]: %s", session, stage, message)
-
-
-def _resolve_soda_source(stage_dir: Path, fallback_version: str) -> tuple[str, Path]:
-    entries = [x for x in stage_dir.iterdir() if not x.name.startswith(".")]
-    if len(entries) == 1 and entries[0].is_dir():
-        top = entries[0]
-        if top.name == "SODAModels":
-            if not _VERSION_RE.match(fallback_version):
-                raise ValueError("Podaj poprawną wersję numeryczną, np. 1.3071.0.")
-            return fallback_version, top
-        if _VERSION_RE.match(top.name) and (top / "SODAModels").is_dir():
-            return top.name, top / "SODAModels"
-    raise ValueError("Oczekiwano katalogu <wersja>/SODAModels albo SODAModels.")
-
-
-async def handle_index(request: web.Request) -> web.Response:
-    return web.Response(text=HTML_PAGE, content_type="text/html")
-
-
-async def handle_upload_file(request: web.Request) -> web.Response:
-    _cleanup_abandoned_staging()
-    reader = await request.multipart()
-    session = ""
-    version = "1.3071.0"
-    rel_path: PurePosixPath | None = None
-    offset: int | None = None
-    file_size: int | None = None
-    chunk_size: int | None = None
-    file_received = False
-    written = 0
-    session_bytes = request.app["session_bytes"]
-    session_files = request.app["session_files"]
+async def validate_model_pack(binary: str, domain: str, pack_path: Path) -> None:
+    validate_model_pack_structure(pack_path)
+    with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as temp_wav:
+        wav_path = temp_wav.name
 
     try:
-        while True:
-            part = await reader.next()
-            if part is None:
+        with wave.open(wav_path, "wb") as wav:
+            wav.setnchannels(1)
+            wav.setsampwidth(2)
+            wav.setframerate(16000)
+            wav.writeframes(b"\x00\x00" * 1600)
+
+        process = await asyncio.create_subprocess_exec(
+            binary,
+            "--pack",
+            str(pack_path),
+            "--domain",
+            domain,
+            wav_path,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        try:
+            _, stderr = await asyncio.wait_for(
+                process.communicate(), timeout=_MODEL_VALIDATION_TIMEOUT
+            )
+        except asyncio.TimeoutError as err:
+            process.kill()
+            await process.wait()
+            raise ValueError("Weryfikacja modelu przekroczyła limit czasu") from err
+
+        if process.returncode:
+            detail = stderr.decode("utf-8", errors="replace").strip()
+            if len(detail) > 500:
+                detail = detail[:500] + "…"
+            message = f"OpenSODA nie może załadować tego modelu (kod {process.returncode})"
+            if detail:
+                message = f"{message}: {detail}"
+            raise ValueError(message)
+    finally:
+        if os.path.exists(wav_path):
+            os.unlink(wav_path)
+
+
+def parse_model_file_path(
+    filename: str, requested_version: str
+) -> tuple[str, PurePosixPath, tuple[str, ...]] | None:
+    path = PurePosixPath(filename)
+    if (
+        "__MACOSX" in path.parts
+        or path.name.lower() in {".ds_store", "desktop.ini", "thumbs.db"}
+        or path.name.startswith("._")
+    ):
+        return None
+    if (
+        "\\" in filename
+        or "\x00" in filename
+        or any(ord(char) < 32 for char in filename)
+        or path.is_absolute()
+        or any(part in ("..", "") for part in path.parts)
+        or re.match(r"^[A-Za-z]:", filename)
+    ):
+        raise ValueError("Wybrany folder zawiera niebezpieczną ścieżkę")
+
+    model_indexes = [index for index, part in enumerate(path.parts) if part == "SODAModels"]
+    if len(model_indexes) > 1:
+        raise ValueError("Ścieżka zawiera więcej niż jeden folder SODAModels")
+
+    if model_indexes:
+        model_index = model_indexes[0]
+        relative_parts = path.parts[model_index:]
+        if model_index == 0:
+            version = requested_version
+            prefix = ()
+        else:
+            version = path.parts[model_index - 1]
+            prefix = path.parts[: model_index - 1]
+            if prefix and prefix[-1] != "pl-PL":
+                raise ValueError("Wybierz tylko polski folder pl-PL lub jeden folder wersji")
+            if requested_version and requested_version != version:
+                raise ValueError("Podana wersja nie zgadza się z wybranym folderem")
+    elif path.parts and path.parts[0] == "configs":
+        version = requested_version
+        prefix = ()
+        relative_parts = ("SODAModels", *path.parts)
+    else:
+        raise ValueError("Wybrany folder musi zawierać katalog SODAModels")
+
+    if not _PACK_VERSION.fullmatch(version):
+        raise ValueError("Wersja musi być liczbowa, na przykład 1.3071.0")
+    if len(relative_parts) < 2:
+        raise ValueError("Wybrany folder nie zawiera plików SODAModels")
+
+    return version, PurePosixPath(*relative_parts), prefix
+
+
+def _upload_page(pack_root: str) -> str:
+    try:
+        current_version = Path(find_latest_pack(pack_root)).name
+        current_status = f"Zainstalowany model: pl-PL {current_version}"
+    except FileNotFoundError:
+        current_status = (
+            "Nie znaleziono jeszcze polskiego modelu. Po imporcie usługa Wyoming "
+            "uruchomi się automatycznie."
+        )
+
+    page = r"""<!doctype html>
+<html lang="pl">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OpenSODA — wgraj model</title>
+<body style="font:16px sans-serif;max-width:42rem;margin:2rem auto;padding:0 1rem">
+<h1>Polski model OpenSODA</h1>
+<p id="model-status">__CURRENT_STATUS__</p>
+<p>Wybierz pojedynczy folder wersji (np. <code>1.3071.0</code>) albo sam
+folder <code>SODAModels</code>. Wersja zostanie wykryta automatycznie;
+przy wyborze samego SODAModels wpisz ją poniżej.</p>
+<p><strong>Folder modelu Chrome w Windows:</strong><br>
+<code>%LOCALAPPDATA%\Google\Chrome\User Data\SODALanguagePacks\pl-PL</code></p>
+<p>Otwórz tę lokalizację w Eksploratorze plików, a w panelu wybierz folder
+konkretnej wersji, np. <code>1.3071.0</code>. Jeśli folder <code>pl-PL</code>
+nie istnieje, Chrome nie pobrał jeszcze polskiego modelu.</p>
+<form id="upload-form">
+  <input id="model-folder" type="file" webkitdirectory directory multiple required>
+  <label>Wersja, jeśli wybrano sam folder SODAModels:
+    <input id="model-version" type="text" placeholder="1.3071.0">
+  </label>
+  <button type="submit">Importuj folder</button>
+</form>
+<progress id="upload-progress" max="100" value="0" aria-label="Postęp przesyłania"
+  style="display:block;width:100%;height:1.2rem;margin:1rem 0;accent-color:#176b35" hidden></progress>
+<p id="progress" role="status" aria-live="polite"></p>
+<h2>Log działania dodatku</h2>
+<pre id="activity-log" role="log" aria-live="polite"
+  style="max-height:12rem;overflow:auto;white-space:pre-wrap;background:#f6f8fa;padding:0.75rem"></pre>
+<dialog id="verified-dialog">
+  <h2>Model zweryfikowany</h2>
+  <p id="verified-message"></p>
+  <p>Dodaj teraz integrację <strong>Wyoming Protocol</strong>, używając hosta
+  <code>core-opensoda-wyoming</code> i portu <code>10300</code>.</p>
+  <p>W ustawieniach Asystenta wybierz usługę STT <code>OpenSODA</code> i język
+  polski. Jeśli integracja była już skonfigurowana, przeładuj ją, aby odświeżyć
+  listę obsługiwanych języków.</p>
+  <form method="dialog"><button>Kontynuuj</button></form>
+</dialog>
+<dialog id="error-dialog">
+  <h2>Nie udało się zaimportować modelu</h2>
+  <p id="error-message"></p>
+  <form method="dialog"><button>Wróć do wyboru folderu</button></form>
+</dialog>
+<details>
+  <summary>Ścieżki dla macOS i Linux</summary>
+  <p><strong>macOS:</strong>
+  <code>~/Library/Application Support/Google/Chrome/SODALanguagePacks/pl-PL</code>.</p>
+  <p><strong>Linux:</strong>
+  <code>~/.config/google-chrome/SODALanguagePacks/pl-PL</code>.</p>
+</details>
+<p>Limit 2 GiB. Model zostanie zapisany w
+<code>/share/soda_models/pl-PL/&lt;wersja&gt;/SODAModels</code>.
+Wybierz folder jednej wersji w <code>pl-PL</code> albo
+<code>SODAModels</code>, nie folder zawierający wiele wersji. Dodatek nie
+pobiera modeli z internetu.</p>
+<script>
+const form = document.getElementById("upload-form");
+const folderInput = document.getElementById("model-folder");
+const versionInput = document.getElementById("model-version");
+const progressBar = document.getElementById("upload-progress");
+const progress = document.getElementById("progress");
+const activityLog = document.getElementById("activity-log");
+const modelStatus = document.getElementById("model-status");
+const verifiedDialog = document.getElementById("verified-dialog");
+const verifiedMessage = document.getElementById("verified-message");
+const errorDialog = document.getElementById("error-dialog");
+const errorMessage = document.getElementById("error-message");
+const chunkSize = 8 * 1024 * 1024;
+function logActivity(message) {
+  const timestamp = new Date().toLocaleTimeString("pl-PL");
+  activityLog.textContent += `[${timestamp}] ${message}\n`;
+  activityLog.scrollTop = activityLog.scrollHeight;
+}
+function showError(message) {
+  errorMessage.textContent = message;
+  errorDialog.showModal();
+}
+async function postJson(url, options) {
+  let response;
+  try {
+    response = await fetch(url, options);
+  } catch (cause) {
+    throw new Error(`Błąd połączenia z dodatkiem: ${cause.message}`);
+  }
+  const body = await response.text();
+  let result;
+  try {
+    result = JSON.parse(body);
+  } catch {
+    throw new Error(`Nie udało się odczytać odpowiedzi dodatku (HTTP ${response.status}).`);
+  }
+  if (!response.ok) {
+    const error = new Error(result.message || `Błąd HTTP ${response.status}.`);
+    error.result = result;
+    throw error;
+  }
+  return result;
+}
+logActivity("Panel importu gotowy.");
+logActivity(modelStatus.textContent);
+form.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (!folderInput.files.length) {
+    progress.textContent = "Najpierw wybierz folder modelu.";
+    logActivity("Nie rozpoczęto importu: nie wybrano folderu.");
+    showError("Najpierw wybierz folder modelu z Chrome.");
+    return;
+  }
+  const files = Array.from(folderInput.files);
+  const version = versionInput.value.trim();
+  const session = `${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+  const totalBytes = files.reduce((total, file) => total + file.size, 0);
+  let completedBytes = 0;
+  let finalizationStarted = false;
+  const submitButton = form.querySelector('button[type="submit"]');
+  submitButton.disabled = true;
+  progressBar.hidden = false;
+  progressBar.value = 0;
+  progress.style.color = "";
+  logActivity(`Rozpoczęto przesyłanie ${files.length} plików (${totalBytes} B).`);
+  try {
+    for (let fileIndex = 0; fileIndex < files.length; fileIndex++) {
+      const file = files[fileIndex];
+      const path = file.webkitRelativePath || file.name;
+      const chunkCount = Math.max(1, Math.ceil(file.size / chunkSize));
+      for (let chunkIndex = 0; chunkIndex < chunkCount; chunkIndex++) {
+        const offset = chunkIndex * chunkSize;
+        const chunk = file.slice(offset, Math.min(offset + chunkSize, file.size));
+        const data = new FormData();
+        data.append("session", session);
+        data.append("version", version);
+        data.append("path", path);
+        data.append("offset", String(offset));
+        data.append("file_size", String(file.size));
+        data.append("chunk_size", String(chunk.size));
+        data.append("file", chunk, file.name);
+        await postJson(new URL("upload-chunk", window.location.href), {
+          method: "POST",
+          body: data,
+        });
+        completedBytes += chunk.size;
+        const percent = totalBytes
+          ? Math.floor(completedBytes * 100 / totalBytes)
+          : Math.floor((fileIndex + (chunkIndex + 1) / chunkCount) * 100 / files.length);
+        progressBar.value = percent;
+        progress.textContent = `Wysyłanie: ${percent}% (${fileIndex + 1}/${files.length} plików)`;
+        logActivity(`Wysłano fragment ${chunkIndex + 1}/${chunkCount}: ${path}.`);
+      }
+      logActivity(`Przesłano plik ${fileIndex + 1}/${files.length}: ${path}.`);
+    }
+
+    logActivity(`Przesłano ${completedBytes} B. Sprawdzam i instaluję model.`);
+    progressBar.removeAttribute("value");
+    progress.textContent = "Pliki przesłano. Sprawdzanie i ładowanie modelu…";
+    finalizationStarted = true;
+    const result = await postJson(new URL("finalize-upload", window.location.href), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ session }),
+    });
+    progress.textContent = result.message;
+    progress.style.color = "#176b35";
+    progressBar.value = 100;
+    logActivity(result.message);
+    logActivity("Pliki modelu zostały zweryfikowane i załadowane.");
+    verifiedMessage.textContent = result.message;
+    verifiedDialog.showModal();
+  } catch (error) {
+    progressBar.hidden = true;
+    progress.textContent = error.message;
+    progress.style.color = "#a61b1b";
+    logActivity(`Błąd importu: ${error.message}`);
+    if (error.result) {
+      logActivity(`Co się stało: ${error.result.happened || error.message}`);
+      logActivity(`Co się nie stało: ${error.result.not_happened || "Sprawdź log dodatku."}`);
+    }
+    let visibleError = error.message;
+    if (!finalizationStarted) {
+      try {
+        const cleanup = await postJson(new URL("cancel-upload", window.location.href), {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ session }),
+        });
+        logActivity(cleanup.message);
+        logActivity("Instalacja nie została rozpoczęta; aktywny model pozostał bez zmian.");
+      } catch (cleanupError) {
+        logActivity(`Nie udało się potwierdzić usunięcia danych tymczasowych: ${cleanupError.message}`);
+        logActivity("Instalacja nie została rozpoczęta; aktywny model pozostał bez zmian.");
+      }
+    } else if (!error.result) {
+      const uncertainty = "Nie można potwierdzić wyniku instalacji. Sprawdź log dodatku przed ponowieniem importu.";
+      logActivity(uncertainty);
+      visibleError = `${error.message} ${uncertainty}`;
+    }
+    showError(visibleError);
+  } finally {
+    submitButton.disabled = false;
+  }
+});
+</script>
+</body>
+</html>"""
+    return page.replace("__CURRENT_STATUS__", html.escape(current_status))
+
+
+async def upload_page(request: web.Request) -> web.Response:
+    pack_root = request.app["pack_root"]
+    return web.Response(text=_upload_page(pack_root), content_type="text/html")
+
+
+def _upload_stage_root(pack_root: str) -> Path:
+    root = Path(pack_root)
+    root.mkdir(parents=True, exist_ok=True)
+    root = root.resolve()
+    if not root.is_relative_to(_SHARE_ROOT):
+        raise ValueError("Model destination must stay inside the Home Assistant share")
+    stage_root = root / ".opensoda-staging"
+    if stage_root.is_symlink():
+        raise ValueError("Katalog tymczasowy importu nie może być dowiązaniem")
+    stage_root.mkdir(exist_ok=True)
+    return stage_root
+
+
+def _discard_upload_session(app: web.Application, session: str) -> bool:
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", session):
+        return False
+    app["upload_sessions"].pop(session, None)
+    try:
+        stage_root = _upload_stage_root(app["pack_root"])
+        stage_dir = stage_root / session
+        if stage_dir.is_symlink():
+            stage_dir.unlink()
+        elif stage_dir.exists():
+            shutil.rmtree(stage_dir)
+        return not stage_dir.exists()
+    except (OSError, ValueError):
+        _LOGGER.exception("Could not remove temporary upload for session %s", session)
+        return False
+
+
+def _cleanup_abandoned_uploads(pack_root: str) -> None:
+    stage_root = _upload_stage_root(pack_root)
+    cutoff = time.time() - 24 * 60 * 60
+    for stage_dir in stage_root.iterdir():
+        try:
+            if stage_dir.is_dir() and stage_dir.stat().st_mtime < cutoff:
+                shutil.rmtree(stage_dir)
+        except OSError:
+            _LOGGER.warning("Could not remove abandoned upload directory %s", stage_dir)
+
+
+async def upload_chunk(request: web.Request) -> web.Response:
+    session = ""
+    try:
+        reader = await request.multipart()
+        fields = {}
+        file_field = None
+        while part := await reader.next():
+            if part.name == "file":
+                if file_field is not None or not part.filename:
+                    raise ValueError("Jedno żądanie może zawierać tylko jeden plik-fragment")
+                file_field = part
                 break
-            if part.name == "session":
-                session = (await part.text()).strip()
-            elif part.name == "version":
-                version = (await part.text()).strip()
-            elif part.name == "path":
-                rel_path = _sanitize_rel_path(await part.text())
-            elif part.name == "offset":
-                offset = int(await part.text())
-            elif part.name == "file_size":
-                file_size = int(await part.text())
-            elif part.name == "chunk_size":
-                chunk_size = int(await part.text())
-            elif part.name == "file":
-                if file_received:
-                    raise ValueError("Jedno żądanie może zawierać tylko jeden fragment.")
-                if rel_path is None or offset is None or file_size is None or chunk_size is None:
-                    raise ValueError("Brak metadanych fragmentu przed plikiem.")
-                if offset < 0 or file_size < 0 or chunk_size < 0:
-                    raise ValueError("Nieprawidłowy rozmiar fragmentu.")
-                if chunk_size > _UPLOAD_CHUNK_BYTES or offset + chunk_size > file_size:
-                    raise ValueError("Nieprawidłowy rozmiar fragmentu.")
-                if file_size > _MAX_IMPORT_BYTES:
-                    raise ValueError("Plik przekracza limit importu 2 GiB.")
+            else:
+                if part.filename or part.name in fields:
+                    raise ValueError("Nieprawidłowe dane fragmentu")
+                fields[part.name] = (await part.text()).strip()
 
-                key = (session, rel_path.as_posix())
-                upload = session_files.get(key)
-                if upload is None:
-                    if offset != 0:
-                        raise ValueError("Import fragmentu musi zaczynać się od offsetu 0.")
-                    if session_bytes.get(session, 0) + file_size > _MAX_IMPORT_BYTES:
-                        raise ValueError("Import przekroczył limit 2 GiB.")
-                    upload = {"size": file_size, "offset": 0}
-                    session_files[key] = upload
-                elif upload["size"] != file_size or upload["offset"] != offset:
-                    raise ValueError("Fragment nie jest zgodny z oczekiwaną kolejnością.")
+        session = fields.get("session", "")
+        if file_field is None or set(fields) != {
+            "session", "version", "path", "offset", "file_size", "chunk_size"
+        }:
+            raise ValueError("Brakuje metadanych lub pliku fragmentu")
 
-                stage_dir = _session_stage_dir(session)
-                dest = (stage_dir / Path(*rel_path.parts)).resolve()
-                if stage_dir.resolve() not in dest.parents:
-                    raise ValueError("Niedozwolona ścieżka.")
-                if dest.is_symlink():
-                    raise ValueError("Symlinki są niedozwolone.")
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                current_size = dest.stat().st_size if dest.exists() else 0
-                if current_size != offset:
-                    raise ValueError("Rozmiar pliku nie zgadza się z offsetem fragmentu.")
-                with dest.open("wb" if offset == 0 else "ab") as out:
-                    while True:
-                        chunk = await part.read_chunk(size=1024 * 1024)
-                        if not chunk:
-                            break
-                        if written + len(chunk) > chunk_size:
-                            raise ValueError("Fragment jest większy niż zadeklarowano.")
-                        if session_bytes.get(session, 0) + written + len(chunk) > _MAX_IMPORT_BYTES:
-                            raise ValueError("Import przekroczył limit 2 GiB.")
-                        out.write(chunk)
-                        written += len(chunk)
-                if written != chunk_size:
-                    raise ValueError("Otrzymano niepełny fragment.")
-                session_bytes[session] = session_bytes.get(session, 0) + written
-                upload["offset"] += written
-                os.utime(stage_dir, None)
-                file_received = True
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", session):
+            raise ValueError("Nieprawidłowy identyfikator sesji importu")
+        requested_version = fields["version"]
+        if requested_version and not _PACK_VERSION.fullmatch(requested_version):
+            raise ValueError("Wersja musi mieć format liczbowy, np. 1.3071.0")
+        try:
+            offset = int(fields["offset"])
+            file_size = int(fields["file_size"])
+            chunk_size = int(fields["chunk_size"])
+        except ValueError as err:
+            raise ValueError("Nieprawidłowe rozmiary fragmentu") from err
+        if (
+            offset < 0
+            or file_size < 0
+            or chunk_size < 0
+            or chunk_size > _UPLOAD_CHUNK_BYTES
+            or offset + chunk_size > file_size
+            or file_size > _MAX_UPLOAD_BYTES
+        ):
+            raise ValueError("Nieprawidłowy rozmiar fragmentu")
 
-        if not file_received or rel_path is None:
-            raise ValueError("Nie przesłano pliku.")
-        _LOGGER.info(
-            "Import session %s received %s bytes %d-%d",
-            session,
-            rel_path,
-            offset,
-            offset + written,
+        uploaded_path = fields["path"]
+        parsed_path = parse_model_file_path(uploaded_path, requested_version)
+        if parsed_path is None:
+            while await file_field.read_chunk(1024 * 1024):
+                pass
+            if await reader.next() is not None:
+                raise ValueError("Żądanie zawiera nieoczekiwane dane po pliku-fragmencie")
+            return web.json_response({"ok": True, "skipped": True})
+
+        version, relative_path, prefix = parsed_path
+        if PurePosixPath(file_field.filename).name != PurePosixPath(uploaded_path).name:
+            raise ValueError("Plik nie zgadza się ze ścieżką wybranego folderu")
+
+        stage_root = _upload_stage_root(request.app["pack_root"])
+        uploads = request.app["upload_sessions"]
+        state = uploads.get(session)
+        if state is None:
+            if offset != 0:
+                raise ValueError("Import fragmentu musi zaczynać się od offsetu 0")
+            stage_dir = stage_root / session
+            if stage_dir.exists() or stage_dir.is_symlink():
+                raise ValueError("Identyfikator sesji importu jest już zajęty")
+            stage_dir.mkdir()
+            state = {
+                "stage_dir": stage_dir,
+                "version": version,
+                "prefix": prefix,
+                "files": {},
+                "declared_bytes": 0,
+                "received_bytes": 0,
+            }
+            uploads[session] = state
+        elif state["version"] != version or state["prefix"] != prefix:
+            raise ValueError("Wybierz dokładnie jeden folder wersji polskiego modelu")
+
+        path_key = relative_path.as_posix()
+        file_state = state["files"].get(path_key)
+        if file_state is None:
+            if offset != 0:
+                raise ValueError("Nowy plik musi zaczynać się od offsetu 0")
+            if len(state["files"]) >= _MAX_UPLOAD_FILES:
+                raise ValueError("Wybrany folder zawiera zbyt wiele plików")
+            if state["declared_bytes"] + file_size > _MAX_UPLOAD_BYTES:
+                raise ValueError("Folder przekracza limit przesyłania 2 GiB")
+            file_state = {"size": file_size, "offset": 0}
+            state["files"][path_key] = file_state
+            state["declared_bytes"] += file_size
+        elif file_state["size"] != file_size or file_state["offset"] != offset:
+            raise ValueError("Fragment nie jest zgodny z oczekiwaną kolejnością")
+
+        stage_dir = state["stage_dir"]
+        output_path = stage_dir / version
+        output_path = output_path.joinpath(*relative_path.parts)
+        if output_path.is_symlink():
+            raise ValueError("Symlinki są niedozwolone")
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        if stage_dir.resolve() not in output_path.resolve().parents:
+            raise ValueError("Nieprawidłowa ścieżka pliku")
+        current_size = output_path.stat().st_size if output_path.exists() else 0
+        if current_size != offset:
+            raise ValueError("Rozmiar pliku nie zgadza się z offsetem fragmentu")
+
+        written = 0
+        with output_path.open("wb" if offset == 0 else "ab") as output_file:
+            while chunk := await file_field.read_chunk(1024 * 1024):
+                written += len(chunk)
+                if written > chunk_size or state["received_bytes"] + written > _MAX_UPLOAD_BYTES:
+                    raise ValueError("Fragment przekracza zadeklarowany rozmiar lub limit 2 GiB")
+                output_file.write(chunk)
+        if await reader.next() is not None:
+            raise ValueError("Żądanie zawiera nieoczekiwane dane po pliku-fragmencie")
+        if written != chunk_size:
+            raise ValueError("Otrzymano niepełny fragment")
+
+        state["received_bytes"] += written
+        file_state["offset"] += written
+        os.utime(stage_dir, None)
+        return web.json_response(
+            {"ok": True, "message": f"Odebrano fragment pliku {relative_path}."}
+        )
+    except ValueError as err:
+        cleared = _discard_upload_session(request.app, session) if session else True
+        _LOGGER.warning("Import fragmentu nie powiódł się: %s", err)
+        return web.json_response(
+            {
+                "ok": False,
+                "message": str(err),
+                "happened": (
+                    "Odrzucono fragment; dane tymczasowe sesji usunięto."
+                    if cleared
+                    else "Fragment został odrzucony; nie udało się potwierdzić usunięcia danych tymczasowych."
+                ),
+                "not_happened": "Instalacja nie została rozpoczęta; aktywny model nie został zmieniony.",
+            },
+            status=400,
+        )
+    except (OSError, web.HTTPRequestEntityTooLarge) as err:
+        cleared = _discard_upload_session(request.app, session) if session else True
+        _LOGGER.exception("Upload fragmentu nie powiódł się")
+        status = 413 if isinstance(err, web.HTTPRequestEntityTooLarge) else 500
+        message = (
+            "Żądanie przekracza limit rozmiaru."
+            if status == 413
+            else f"Błąd zapisu fragmentu: {err}"
         )
         return web.json_response(
             {
-                "ok": True,
-                "stage": "upload",
-                "message": f"Odebrano fragment pliku {rel_path}.",
-                "offset": offset + written,
-            }
-        )
-    except ValueError as exc:
-        _discard_import_session(request, session)
-        _LOGGER.warning("Upload failed for session %s: %s", session, exc)
-        return _error_response(
-            400,
-            "upload",
-            str(exc),
-            "Serwer odrzucił fragment i usunął pliki tymczasowe tej sesji.",
-            "Instalacja nie została rozpoczęta; aktywny model nie został zmieniony.",
-            "Sprawdź wybrany pakiet i ponów import.",
-        )
-    except web.HTTPRequestEntityTooLarge:
-        _discard_import_session(request, session)
-        _LOGGER.warning("Upload request exceeded the request limit for session %s", session)
-        return _error_response(
-            413,
-            "upload",
-            "Żądanie przekracza limit rozmiaru.",
-            "Serwer odrzucił fragment i usunął pliki tymczasowe tej sesji.",
-            "Instalacja nie została rozpoczęta; aktywny model nie został zmieniony.",
-            "Odśwież panel i ponów import.",
-        )
-    except OSError as exc:
-        _discard_import_session(request, session)
-        _LOGGER.exception("Failed writing uploaded file")
-        return _error_response(
-            500,
-            "upload",
-            f"Błąd zapisu pliku: {exc}",
-            "Zapis fragmentu nie powiódł się; pliki tymczasowe tej sesji zostały usunięte.",
-            "Instalacja nie została rozpoczęta; aktywny model nie został zmieniony.",
-            "Sprawdź wolne miejsce i logi dodatku, a następnie ponów import.",
+                "ok": False,
+                "message": message,
+                "happened": (
+                    "Odrzucono fragment; dane tymczasowe sesji usunięto."
+                    if cleared
+                    else "Nie udało się potwierdzić usunięcia danych tymczasowych."
+                ),
+                "not_happened": "Instalacja nie została rozpoczęta; aktywny model nie został zmieniony.",
+            },
+            status=status,
         )
 
 
-async def handle_cancel_import(request: web.Request) -> web.Response:
+async def cancel_upload(request: web.Request) -> web.Response:
     try:
         data = await request.json()
         session = str(data.get("session", "")).strip()
-        stage_dir = _session_stage_dir(session)
-    except (ValueError, TypeError) as exc:
-        return _error_response(
-            400,
-            "cancel",
-            f"Nieprawidłowe żądanie czyszczenia importu: {exc}",
-            "Żądanie czyszczenia nie zostało wykonane.",
-            "Nie można potwierdzić usunięcia danych tymczasowych.",
-            "Odśwież panel i sprawdź logi dodatku.",
-        )
-
-    staging_existed = stage_dir.is_dir()
-    staging_clear = _discard_import_session(request, session)
-    staging_removed = staging_existed and staging_clear
-    _record_install_status(
-        request.app,
-        session,
-        "cancel",
-        0,
-        "Import przerwany; pliki tymczasowe wyczyszczono.",
-        complete=True,
-        error=True,
-    )
-    _LOGGER.info(
-        "Cancelled import session %s; staging removed=%s",
-        session,
-        staging_removed,
-    )
+    except (ValueError, AttributeError) as err:
+        return web.json_response({"message": f"Nieprawidłowe żądanie anulowania: {err}"}, status=400)
+    cleared = _discard_upload_session(request.app, session)
     return web.json_response(
         {
-            "ok": True,
-            "stage": "cancel",
-            "message": "Sesja importu została wyczyszczona.",
-            "staging_removed": staging_removed,
-            "happened": (
-                "Dane tymczasowe sesji zostały usunięte."
-                if staging_clear
+            "ok": cleared,
+            "message": (
+                "Dane tymczasowe importu usunięto; instalacja nie została rozpoczęta."
+                if cleared
                 else "Nie udało się potwierdzić usunięcia danych tymczasowych."
             ),
-            "not_happened": "Instalacja nie została uruchomiona; aktywny model nie został zmieniony.",
-            "staging_clear": staging_clear,
-        }
+            "happened": "Aktywny model pozostał bez zmian.",
+            "not_happened": "Instalacja nie została rozpoczęta.",
+        },
+        status=200 if cleared else 500,
     )
 
 
-async def handle_import_status(request: web.Request) -> web.Response:
-    session = request.query.get("session", "").strip()
-    status = request.app["install_status"].get(session)
-    if status is None:
-        return web.json_response({"ok": True, "available": False, "logs": []})
-    return web.json_response(
-        {
-            "ok": True,
-            "available": True,
-            "stage": status["stage"],
-            "progress": status["progress"],
-            "message": status["message"],
-            "complete": status["complete"],
-            "error": status["error"],
-            "logs": status["logs"],
-        }
-    )
-
-
-async def handle_finalize_import(request: web.Request) -> web.Response:
+async def finalize_upload(request: web.Request) -> web.Response:
     session = ""
     try:
         data = await request.json()
         if not isinstance(data, dict):
-            raise ValueError("Oczekiwano obiektu JSON.")
+            raise ValueError("Oczekiwano obiektu JSON")
         session = str(data.get("session", "")).strip()
-        version = str(data.get("version", "1.3071.0")).strip()
-        stage_dir = _session_stage_dir(session)
-    except (ValueError, TypeError) as exc:
-        if session:
-            _record_install_status(
-                request.app,
-                session,
-                "request",
-                80,
-                f"Nieprawidłowe żądanie finalizacji: {exc}",
-                complete=True,
-                error=True,
-            )
-        return _error_response(
-            400,
-            "finalize",
-            f"Nieprawidłowe żądanie finalizacji: {exc}",
-            "Pakiet nie został sprawdzony ani zainstalowany.",
-            "Aktywny model nie został zmieniony.",
-            "Odśwież panel i rozpocznij import ponownie.",
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", session):
+            raise ValueError("Nieprawidłowy identyfikator sesji importu")
+        state = request.app["upload_sessions"].get(session)
+        if state is None:
+            raise ValueError("Nie znaleziono danych tymczasowych importu")
+        if not state["files"] or any(
+            uploaded["offset"] != uploaded["size"] for uploaded in state["files"].values()
+        ):
+            raise ValueError("Nie wszystkie fragmenty importu zostały odebrane")
+
+        root = Path(request.app["pack_root"]).resolve()
+        if not root.is_relative_to(_SHARE_ROOT):
+            raise ValueError("Model destination must stay inside the Home Assistant share")
+        stage_dir = state["stage_dir"]
+        staged_pack = stage_dir / state["version"]
+        configs_path = staged_pack / "SODAModels" / "configs"
+        if not configs_path.is_dir() or not any(configs_path.iterdir()):
+            raise ValueError("Nie znaleziono plików konfiguracyjnych w SODAModels/configs")
+        await validate_model_pack(
+            request.app["binary"],
+            request.app["domain"],
+            staged_pack,
         )
 
-    _record_install_status(
-        request.app,
-        session,
-        "validate",
-        80,
-        "Rozpoczynam sprawdzanie przesłanego folderu.",
-    )
-    await asyncio.sleep(0)
-
-    if not stage_dir.is_dir():
-        _discard_import_session(request, session)
-        _record_install_status(
-            request.app,
-            session,
-            "staging",
-            80,
-            "Brak folderu tymczasowego; instalacja nie została rozpoczęta.",
-            complete=True,
-            error=True,
-        )
-        _LOGGER.warning("No staging folder found for import session %s", session)
-        return _error_response(
-            404,
-            "finalize",
-            "Nie znaleziono folderu tymczasowego importu.",
-            "Serwer nie ma danych tej sesji.",
-            "Pakiet nie został sprawdzony ani zainstalowany; aktywny model pozostał bez zmian.",
-            "Wybierz folder pakietu i ponów import.",
-        )
-
-    try:
-        has_uploaded_files = await asyncio.to_thread(_directory_has_nonempty_file, stage_dir)
-    except OSError as exc:
-        _discard_import_session(request, session)
-        _record_install_status(
-            request.app,
-            session,
-            "validate",
-            80,
-            f"Nie udało się odczytać folderu tymczasowego: {exc}",
-            complete=True,
-            error=True,
-        )
-        return _error_response(
-            500,
-            "validate",
-            f"Nie udało się odczytać folderu importu: {exc}",
-            "Serwer napotkał błąd podczas sprawdzania przesłanych plików.",
-            "Instalacja nie została rozpoczęta; aktywny model pozostał bez zmian.",
-            "Sprawdź logi dodatku i uprawnienia do folderu share.",
-        )
-    if not has_uploaded_files:
-        _discard_import_session(request, session)
-        _record_install_status(
-            request.app,
-            session,
-            "staging",
-            80,
-            "Folder importu jest pusty; instalacja nie została rozpoczęta.",
-            complete=True,
-            error=True,
-        )
-        _LOGGER.warning("Empty staging folder for import session %s", session)
-        return _error_response(
-            400,
-            "finalize",
-            "Folder importu jest pusty.",
-            "Nie znaleziono żadnego niepustego pliku; dane tymczasowe usunięto.",
-            "Pakiet nie został zainstalowany; aktywny model pozostał bez zmian.",
-            "Wybierz folder zawierający pliki modelu.",
-        )
-
-    active_pack_before = request.app["app_state"]["pack_path"]
-    backup_dir: Path | None = None
-    backup_soda: Path | None = None
-    preserve_backup = False
-    try:
-        _record_install_status(
-            request.app,
-            session,
-            "validate",
-            82,
-            "Sprawdzam kompletność fragmentów i strukturę pakietu.",
-        )
-        await asyncio.sleep(0)
-        for (upload_session, _), upload in request.app["session_files"].items():
-            if upload_session == session and upload["offset"] != upload["size"]:
-                raise ValueError("Nie wszystkie fragmenty importu zostały odebrane.")
-        resolved_version, soda_src = _resolve_soda_source(stage_dir, version)
-        if not (soda_src / "configs").is_dir() and not (soda_src / "SODAModels.config").exists():
-            raise ValueError("Brak konfiguracji SODAModels w folderze pakietu.")
-        _record_install_status(
-            request.app,
-            session,
-            "validate",
-            86,
-            f"Struktura pakietu {resolved_version} jest poprawna.",
-        )
-        await asyncio.sleep(0)
-
-        target_ver_dir = _PL_ROOT / resolved_version
-        target_soda_dir = target_ver_dir / "SODAModels"
-        target_ver_dir.mkdir(parents=True, exist_ok=True)
-
-        if target_soda_dir.exists():
-            _record_install_status(
-                request.app,
-                session,
-                "backup",
-                90,
-                "Zachowuję poprzedni pakiet przed podmianą.",
-            )
-            await asyncio.sleep(0)
-            backup_dir = Path(tempfile.mkdtemp(prefix="soda_bak_", dir=str(_PL_ROOT)))
-            backup_soda = backup_dir / "SODAModels"
-            shutil.move(str(target_soda_dir), str(backup_soda))
-            _record_install_status(
-                request.app,
-                session,
-                "backup",
-                93,
-                "Poprzedni pakiet zabezpieczono.",
-            )
-            await asyncio.sleep(0)
-
-        try:
-            _record_install_status(
-                request.app,
-                session,
-                "install",
-                96,
-                f"Przenoszę pakiet {resolved_version} do folderu docelowego.",
-            )
-            await asyncio.sleep(0)
-            shutil.move(str(soda_src), str(target_soda_dir))
-            target_is_valid = target_soda_dir.is_dir() and await asyncio.to_thread(
-                _directory_has_nonempty_file,
-                target_soda_dir,
-            )
-            if not target_is_valid:
-                raise OSError("Folder docelowy nie zawiera zainstalowanych plików pakietu.")
-        except Exception as install_exc:
-            _LOGGER.exception("Package install failed for session %s", session)
-            _record_install_status(
-                request.app,
-                session,
-                "rollback",
-                96,
-                "Instalacja nie powiodła się; przywracam poprzedni pakiet.",
-                error=True,
-            )
-            await asyncio.sleep(0)
-            if target_soda_dir.exists():
-                shutil.rmtree(target_soda_dir, ignore_errors=True)
-            if backup_soda and backup_soda.is_dir():
+        destination = root / state["version"]
+        backup_warning = None
+        async with _PACK_LOCK:
+            if destination.is_symlink():
+                raise ValueError("Docelowy folder modelu nie może być dowiązaniem")
+            if destination.exists():
+                backup = root / f".opensoda-backup-{uuid.uuid4().hex}"
+                os.replace(destination, backup)
                 try:
-                    shutil.move(str(backup_soda), str(target_soda_dir))
-                    _LOGGER.info("Previous package restored to %s", target_soda_dir)
-                except Exception:
-                    preserve_backup = True
-                    _LOGGER.exception("Package rollback failed; backup preserved at %s", backup_soda)
-                    _record_install_status(
-                        request.app,
-                        session,
-                        "rollback",
-                        98,
-                        f"Przywrócenie nie powiodło się; kopia zachowana w {backup_soda}.",
-                        complete=True,
-                        error=True,
-                    )
-                    return _error_response(
-                        500,
-                        "install",
-                        f"Instalacja nie powiodła się: {install_exc}",
-                        f"Poprzedni pakiet zachowano w kopii {backup_soda}, ale nie udało się go przywrócić.",
-                        "Nowy pakiet nie został aktywowany; ścieżka aktywnego pakietu nie została zmieniona.",
-                        "Sprawdź log dodatku i przywróć kopię ręcznie przed ponowną instalacją.",
-                    )
-            return _error_response(
-                500,
-                "install",
-                f"Instalacja nie powiodła się: {install_exc}",
-                "Nie udało się przenieść pakietu do folderu docelowego.",
-                f"Nowy pakiet nie został aktywowany; aktywna ścieżka pozostała bez zmian ({active_pack_before}).",
-                "Sprawdź miejsce na dysku i logi dodatku, a następnie ponów import.",
-            )
+                    os.replace(staged_pack, destination)
+                except OSError as install_error:
+                    try:
+                        os.replace(backup, destination)
+                    except OSError as rollback_error:
+                        _LOGGER.exception("Nie udało się przywrócić poprzedniego pakietu")
+                        cleared = _discard_upload_session(request.app, session)
+                        return web.json_response(
+                            {
+                                "ok": False,
+                                "message": (
+                                    f"Instalacja nie powiodła się ({install_error}); "
+                                    f"poprzedni pakiet zachowano w {backup}, ale nie udało się go przywrócić ({rollback_error})."
+                                ),
+                                "happened": f"Poprzedni pakiet pozostaje w kopii {backup}.",
+                                "not_happened": (
+                                    "Nowy pakiet nie został aktywowany; sprawdź ścieżkę docelową "
+                                    "i przywróć kopię ręcznie."
+                                    if cleared
+                                    else "Nie udało się potwierdzić usunięcia danych tymczasowych."
+                                ),
+                            },
+                            status=500,
+                        )
+                    raise
+                try:
+                    shutil.rmtree(backup)
+                except OSError:
+                    _LOGGER.warning("Nowy model działa, ale kopia zapasowa pozostała w %s", backup)
+                    backup_warning = f" Poprzednia kopia pozostała w {backup}."
+            else:
+                os.replace(staged_pack, destination)
 
-        request.app["pack_path"] = str(target_soda_dir)
-        request.app["app_state"]["pack_path"] = str(target_soda_dir)
-        _LOGGER.info("Package version %s installed and activated at %s", resolved_version, target_soda_dir)
-        backup_status = "Poprzedni pakiet nie wymagał zastąpienia."
-        if backup_soda:
-            try:
-                shutil.rmtree(backup_dir)
-                backup_status = "Poprzedni pakiet został zastąpiony; kopię zapasową usunięto."
-            except OSError:
-                preserve_backup = True
-                _LOGGER.exception("Installed package but could not remove old backup %s", backup_soda)
-                backup_status = f"Nowy pakiet jest aktywny; poprzednia kopia pozostała w {backup_soda}."
-        _record_install_status(
-            request.app,
-            session,
-            "complete",
-            100,
-            f"Pakiet {resolved_version} jest zainstalowany i aktywny.",
-            complete=True,
-        )
+        cleared = _discard_upload_session(request.app, session)
+        message = f"Zaimportowano i zweryfikowano polski model SODA pl-PL {state['version']}."
+        if backup_warning:
+            message += backup_warning
+        if not cleared:
+            message += " Dane tymczasowe nie zostały w pełni usunięte."
+        _LOGGER.info(message)
         return web.json_response(
             {
                 "ok": True,
-                "stage": "install",
-                "message": f"Pakiet {resolved_version} jest zainstalowany i aktywny.",
-                "happened": f"Pakiet zapisano w {target_soda_dir} i przełączono usługę na tę wersję. {backup_status}",
-                "not_happened": "Nie wykryto błędów instalacji.",
+                "message": message,
+                "happened": "Pakiet zweryfikowano i aktywowano.",
+                "not_happened": (
+                    "Dane tymczasowe nie zostały w pełni usunięte."
+                    if not cleared
+                    else "Brak."
+                ),
             }
         )
-    except ValueError as exc:
-        _record_install_status(
-            request.app,
-            session,
-            "validate",
-            86,
-            f"Walidacja nie powiodła się: {exc}",
-            complete=True,
-            error=True,
+    except (ValueError, OSError) as err:
+        cleared = _discard_upload_session(request.app, session) if session else True
+        _LOGGER.warning("Finalizacja importu nie powiodła się: %s", err)
+        return web.json_response(
+            {
+                "ok": False,
+                "message": str(err),
+                "happened": (
+                    "Dane importu odrzucono i usunięto."
+                    if cleared
+                    else "Nie udało się potwierdzić usunięcia danych importu."
+                ),
+                "not_happened": "Pakiet nie został aktywowany; poprzedni model nie został celowo zmieniony.",
+            },
+            status=500 if isinstance(err, OSError) else 400,
         )
-        return _error_response(
-            400,
-            "validate",
-            str(exc),
-            "Walidacja pakietu nie powiodła się; pliki tymczasowe zostaną usunięte.",
-            f"Instalacja i aktywacja nowego pakietu nie nastąpiły; aktywna ścieżka pozostała bez zmian ({active_pack_before}).",
-            "Sprawdź, czy folder zawiera kompletny pakiet SODAModels, i ponów import.",
+    except web.HTTPRequestEntityTooLarge:
+        cleared = _discard_upload_session(request.app, session) if session else True
+        return web.json_response(
+            {
+                "ok": False,
+                "message": "Żądanie przekracza limit rozmiaru.",
+                "happened": "Dane importu odrzucono i usunięto." if cleared else "Nie udało się potwierdzić czyszczenia.",
+                "not_happened": "Pakiet nie został aktywowany.",
+            },
+            status=413,
         )
-    except OSError as exc:
-        _LOGGER.exception("Filesystem error while finalizing import session %s", session)
-        _record_install_status(
-            request.app,
-            session,
-            "install",
-            96,
-            f"Błąd systemu plików: {exc}",
-            complete=True,
-            error=True,
-        )
-        if backup_soda and backup_soda.is_dir() and not (target_ver_dir / "SODAModels").exists():
-            try:
-                shutil.move(str(backup_soda), str(target_ver_dir / "SODAModels"))
-                _LOGGER.info("Previous package restored after filesystem error")
-            except OSError:
-                preserve_backup = True
-                _LOGGER.exception("Could not restore previous package; backup preserved at %s", backup_soda)
-                _record_install_status(
-                    request.app,
-                    session,
-                    "rollback",
-                    98,
-                    f"Przywrócenie nie powiodło się; kopia zachowana w {backup_soda}.",
-                    complete=True,
-                    error=True,
-                )
-                return _error_response(
-                    500,
-                    "install",
-                    f"Błąd systemu plików: {exc}",
-                    f"Poprzedni pakiet zachowano w kopii {backup_soda}, ale nie udało się go przywrócić.",
-                    "Nowy pakiet nie został aktywowany; ścieżka usługi może wskazywać na brakujący folder.",
-                    "Sprawdź log dodatku i przywróć kopię ręcznie.",
-                )
-        return _error_response(
-            500,
-            "install",
-            f"Błąd systemu plików: {exc}",
-            "Operacja zapisu lub podmiany pakietu nie powiodła się.",
-            f"Nowy pakiet nie został aktywowany; aktywna ścieżka pozostała bez zmian ({active_pack_before}).",
-            "Sprawdź miejsce i uprawnienia na dysku oraz logi dodatku.",
-        )
+
+
+async def run_upload_webui(pack_root: str, port: int, binary: str, domain: str) -> None:
+    root = Path(pack_root)
+    root.mkdir(parents=True, exist_ok=True)
+    root = root.resolve()
+    if not root.is_relative_to(_SHARE_ROOT):
+        raise ValueError("Model destination must stay inside the Home Assistant share")
+    _cleanup_abandoned_uploads(str(root))
+
+    app = web.Application(client_max_size=_UPLOAD_CHUNK_BYTES + 1024 * 1024)
+    app["pack_root"] = str(root)
+    app["binary"] = binary
+    app["domain"] = domain
+    app["upload_sessions"] = {}
+    app.router.add_get("/", upload_page)
+    app.router.add_post("/upload-chunk", upload_chunk)
+    app.router.add_post("/finalize-upload", finalize_upload)
+    app.router.add_post("/cancel-upload", cancel_upload)
+
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "0.0.0.0", port)
+    await site.start()
+    _LOGGER.info("Model upload panel started on ingress port %s", port)
+    try:
+        await asyncio.Event().wait()
     finally:
-        if backup_dir and backup_dir.exists() and not preserve_backup:
-            shutil.rmtree(backup_dir, ignore_errors=True)
-        _discard_import_session(request, session)
+        await runner.cleanup()
+
+
+async def run_wyoming_when_pack_available(
+    server: AsyncServer, handler, pack_root: str
+) -> None:
+    waiting_logged = False
+    while True:
+        async with _PACK_LOCK:
+            try:
+                pack_path = find_latest_pack(pack_root)
+            except FileNotFoundError:
+                pack_path = None
+
+        if pack_path is None:
+            if not waiting_logged:
+                _LOGGER.info(
+                    "Brak polskiego pakietu SODA; zaimportuj go przez panel OpenSODA"
+                )
+                waiting_logged = True
+            await asyncio.sleep(2)
+            continue
+
+        _LOGGER.info(
+            "Znaleziono polski pakiet SODA w %s; uruchamiam serwer Wyoming",
+            pack_path,
+        )
+        await server.run(handler)
+        return
 
 
 class OpenSodaEventHandler(AsyncEventHandler):
-    def __init__(self, binary: str, default_lang: str, app_state: dict, domain: str, *args, **kwargs):
+    def __init__(self, binary: str, default_lang: str, pack_root: str, domain: str, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.binary = binary
         self.default_lang = default_lang
-        self.app_state = app_state
+        self.pack_root = pack_root
         self.domain = domain
         self.audio_bytes = bytearray()
         self.sample_rate = 16000
@@ -1024,23 +822,44 @@ class OpenSodaEventHandler(AsyncEventHandler):
         self.channels = 1
 
     async def handle_event(self, event: Event) -> bool:
-        pack_path = self.app_state["pack_path"]
         if Describe.is_type(event.type):
+            async with _PACK_LOCK:
+                try:
+                    pack_path = find_latest_pack(self.pack_root)
+                except FileNotFoundError:
+                    pack_path = None
+            models_path = os.path.join(pack_path, "SODAModels") if pack_path else ""
+            if pack_path and not os.path.isdir(models_path):
+                models_path = pack_path
             info = Info(
                 asr=[
                     AsrProgram(
-                        name="opensoda",
-                        description="On-device SODA speech recognition (pl-PL)",
-                        attribution=Attribution(name="opensoda", url="https://github.com/grzestel/opensoda"),
+                        name="OpenSODA",
+                        description="On-device SODA speech recognition",
+                        attribution=Attribution(
+                            name="opensoda",
+                            url="https://github.com/AuroraWright/opensoda",
+                        ),
                         installed=True,
-                        version="0.1.2",
+                        version="0.2.9",
                         models=[
                             AsrModel(
-                                name="soda-pl-PL",
-                                description="Chrome SODA Polish pack",
-                                attribution=Attribution(name="Google Chrome SODA pack", url="https://www.google.com/chrome/"),
-                                installed=os.path.isdir(pack_path) and os.path.isdir(os.path.join(pack_path, "configs")),
-                                languages=[self.default_lang],
+                                name=f"soda-{self.default_lang}",
+                                description=f"Chrome SODA pack ({self.default_lang})",
+                                attribution=Attribution(
+                                    name="Google Chrome SODA pack (local)",
+                                    url="https://www.google.com/chrome/",
+                                ),
+                                installed=bool(
+                                    pack_path
+                                    and os.path.isdir(
+                                        os.path.join(models_path, "configs")
+                                    )
+                                ),
+                                languages=[
+                                    self.default_lang.split("-", 1)[0],
+                                    self.default_lang,
+                                ],
                                 version="local",
                             )
                         ],
@@ -1068,83 +887,97 @@ class OpenSodaEventHandler(AsyncEventHandler):
             return True
 
         if AudioStop.is_type(event.type):
-            text = await self._run_transcribe(pack_path)
-            await self.write_event(Transcript(text=text).event())
-            self.audio_bytes.clear()
+            try:
+                text = await self._run_transcribe()
+                await self.write_event(Transcript(text=text).event())
+            except (OSError, RuntimeError) as err:
+                _LOGGER.exception("OpenSODA transcription failed")
+                await self.write_event(Error(text=str(err)).event())
+            finally:
+                self.audio_bytes.clear()
             return True
 
         return True
 
-    async def _run_transcribe(self, pack_path: str) -> str:
+    async def _run_transcribe(self) -> str:
         if not self.audio_bytes:
             return ""
-        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
-            wav_path = tmp.name
-        try:
-            with wave.open(wav_path, "wb") as wf:
-                wf.setnchannels(self.channels)
-                wf.setsampwidth(self.sample_width)
-                wf.setframerate(self.sample_rate)
-                wf.writeframes(self.audio_bytes)
+        async with _PACK_LOCK:
+            try:
+                pack_path = find_latest_pack(self.pack_root)
+            except FileNotFoundError as err:
+                raise RuntimeError(str(err)) from err
 
-            proc = await asyncio.create_subprocess_exec(
-                self.binary,
-                "--pack",
-                pack_path,
-                "--domain",
-                self.domain,
-                wav_path,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            stdout, stderr = await proc.communicate()
-            if proc.returncode != 0:
-                _LOGGER.error("soda_transcribe error (%s): %s", proc.returncode, stderr.decode(errors="ignore"))
-                return ""
-            transcripts = []
-            for line in stdout.decode("utf-8", errors="ignore").splitlines():
-                match = _TRANSCRIPT_RE.match(line.strip())
-                if match and match.group(1).strip():
-                    transcripts.append(match.group(1).strip())
-            return " ".join(transcripts).strip()
-        finally:
-            if os.path.exists(wav_path):
-                os.unlink(wav_path)
+            with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
+                wav_path = tmp.name
+
+            try:
+                with wave.open(wav_path, "wb") as wf:
+                    wf.setnchannels(self.channels)
+                    wf.setsampwidth(self.sample_width)
+                    wf.setframerate(self.sample_rate)
+                    wf.writeframes(self.audio_bytes)
+
+                cmd = [
+                    self.binary,
+                    "--pack",
+                    pack_path,
+                    "--domain",
+                    self.domain,
+                    wav_path,
+                ]
+                proc = await asyncio.create_subprocess_exec(
+                    *cmd,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                )
+                stdout, stderr = await proc.communicate()
+                if proc.returncode != 0:
+                    detail = stderr.decode("utf-8", errors="replace").strip()
+                    raise RuntimeError(f"soda_transcribe exited with {proc.returncode}: {detail}")
+
+                output = stdout.decode("utf-8", errors="replace").strip()
+                transcript = [
+                    match.group(1).strip()
+                    for line in output.splitlines()
+                    if (match := _TRANSCRIPT_LINE.match(line))
+                ]
+                if output and not transcript:
+                    raise RuntimeError(f"Unexpected soda_transcribe output: {output}")
+                return " ".join(text for text in transcript if text)
+            finally:
+                if os.path.exists(wav_path):
+                    os.unlink(wav_path)
 
 
 async def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--uri", required=True)
-    parser.add_argument("--language", default="pl-PL")
-    parser.add_argument("--pack", required=True)
+    parser.add_argument("--language", choices=("pl-PL",), default="pl-PL")
+    pack_group = parser.add_mutually_exclusive_group(required=True)
+    pack_group.add_argument("--pack-root")
+    pack_group.add_argument("--pack")
     parser.add_argument("--domain", default="CAPTION")
     parser.add_argument("--binary", required=True)
-    parser.add_argument("--web-port", type=int, default=8099)
+    parser.add_argument("--web-port", type=int, default=_UPLOAD_PORT)
     args = parser.parse_args()
 
+    if not 1 <= args.web_port <= 65535:
+        parser.error("--web-port must be between 1 and 65535")
+    pack_root = args.pack_root or pack_root_from_path(args.pack)
     logging.basicConfig(level=logging.INFO)
-    app_state = {"pack_path": args.pack}
-
-    web_app = web.Application(client_max_size=_MAX_UPLOAD_REQUEST_BYTES)
-    web_app["pack_path"] = args.pack
-    web_app["app_state"] = app_state
-    web_app["session_bytes"] = {}
-    web_app["session_files"] = {}
-    web_app["install_status"] = {}
-    web_app.router.add_get("/", handle_index)
-    web_app.router.add_get("/import-status", handle_import_status)
-    web_app.router.add_post("/upload-file", handle_upload_file)
-    web_app.router.add_post("/cancel-import", handle_cancel_import)
-    web_app.router.add_post("/finalize-import", handle_finalize_import)
-
-    runner = web.AppRunner(web_app)
-    await runner.setup()
-    site = web.TCPSite(runner, "0.0.0.0", args.web_port)
-    await site.start()
-
     server = AsyncServer.from_uri(args.uri)
-    handler = partial(OpenSodaEventHandler, args.binary, args.language, app_state, args.domain)
-    await server.run(handler)
+    handler = partial(
+        OpenSodaEventHandler,
+        args.binary,
+        args.language,
+        pack_root,
+        args.domain,
+    )
+    await asyncio.gather(
+        run_wyoming_when_pack_available(server, handler, pack_root),
+        run_upload_webui(pack_root, args.web_port, args.binary, args.domain),
+    )
 
 
 if __name__ == "__main__":

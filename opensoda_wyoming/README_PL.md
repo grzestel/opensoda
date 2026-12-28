@@ -26,13 +26,6 @@ Assist. Podczas instalacji dodatek kompiluje rozpoznawarkę ze źródeł.
    i wybierz usługę STT `OpenSODA`. Jeśli integracja była już skonfigurowana,
    przeładuj ją po imporcie modelu, aby odświeżyć obsługiwane języki.
 
-## Aktualizacje
-
-Opublikowanie stabilnego wydania GitHub z tagiem `vMAJOR.MINOR.PATCH`
-automatycznie aktualizuje wersję dodatku w repozytorium. Home Assistant wykryje
-aktualizację po odświeżeniu repozytorium dodatków. Aby instalować aktualizacje
-automatycznie, włącz automatyczne aktualizacje dodatku w Home Assistant.
-
 ## Gdzie znaleźć folder modelu Chrome
 
 **Windows:** naciśnij `Win+R` i wpisz
@@ -50,10 +43,9 @@ modelu.
 ## Ważne informacje
 
 Panel importu działa przez Home Assistant Ingress i nie otwiera dodatkowego
-publicznego portu. Pliki są wysyłane fragmentami po 8 MiB, aby zmieścić się
-w limitach żądań Ingress; import folderu jest ograniczony do 2 GiB. Okno
-importu pokazuje postęp wysyłania i instalacji oraz bieżący log; szczegółowy
-log serwera jest dostępny w logach dodatku. Dodatek obsługuje wyłącznie język
-polski; nie zawiera pakietów modeli ani nie pobiera ich automatycznie. Model
-należy dostarczyć lokalnie i używać zgodnie z warunkami Google. Do instalacji
-dodatków wymagany jest Home Assistant OS lub Home Assistant Supervised.
+publicznego portu. Pliki są wysyłane kolejno we fragmentach 8 MiB, aby mieściły
+się w limitach żądań ingress; cały folder może mieć maksymalnie 2 GiB. Dodatek
+obsługuje wyłącznie język polski; nie zawiera pakietów modeli ani nie pobiera
+ich automatycznie. Model należy dostarczyć lokalnie i używać zgodnie z
+warunkami Google. Do instalacji dodatków wymagany jest Home Assistant OS lub
+Home Assistant Supervised.

@@ -28,13 +28,6 @@ recognizer from source when the add-on is installed.
    `OpenSODA` STT service. If the integration was already configured, reload it
    after importing the model to refresh its supported languages.
 
-## Updates
-
-Publishing a stable GitHub Release tagged `vMAJOR.MINOR.PATCH` automatically
-updates the add-on version in this repository. Home Assistant can then discover
-the update when it refreshes the add-on repository. To install updates
-automatically, enable automatic updates for the add-on in Home Assistant.
-
 ## Znalezienie folderu modelu w Chrome
 
 **Windows:** naciśnij `Win+R` i wpisz
@@ -48,10 +41,8 @@ Linuxie zwykle pod `~/.config/google-chrome/SODALanguagePacks/pl-PL`.
 Jeśli folder `pl-PL` nie istnieje, Chrome nie ma pobranego polskiego modelu.
 
 The upload panel is available through Home Assistant ingress; it does not open
-an additional public port. Files are uploaded in 8 MiB chunks to fit ingress
-request limits, and folder uploads are limited to 2 GiB. The add-on is
+an additional public port. Files are sent sequentially in 8 MiB chunks to fit
+ingress request limits; a folder upload is limited to 2 GiB. The add-on is
 configured for Polish only and does not include or download language packs;
 the pack must be supplied locally and remains subject to Google's terms.
-The import dialog shows transfer and installation progress and a live log;
-server-side details are also available in the add-on logs. Home Assistant OS
-or Supervised is required to install add-ons.
+Home Assistant OS or Supervised is required to install add-ons.
