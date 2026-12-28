@@ -2,6 +2,8 @@
 
 [![Add app repository to My Home Assistant](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fgrzestel%2Fopensoda)
 
+Polski: [Instrukcja dodatku po polsku](README_PL.md).
+
 This add-on exposes [opensoda](https://github.com/AuroraWright/opensoda) as a
 Wyoming speech-to-text service for Home Assistant Assist. It builds the
 recognizer from source when the add-on is installed.
