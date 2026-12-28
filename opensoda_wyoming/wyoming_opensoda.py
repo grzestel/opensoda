@@ -1170,7 +1170,7 @@ class OpenSodaEventHandler(AsyncEventHandler):
                             url="https://github.com/AuroraWright/opensoda",
                         ),
                         installed=True,
-                        version="0.2.15",
+                        version="0.2.16",
                         models=[
                             AsrModel(
                                 name=f"soda-{self.default_lang}",
