@@ -9,10 +9,10 @@ recognizer from source when the add-on is installed.
 1. In Home Assistant, open **Settings → Apps → App store → ⋮ → Repositories**.
 2. Add `https://github.com/grzestel/opensoda` and refresh the store.
 3. Install **OpenSODA (Wyoming STT)** from the repository.
-4. Copy a compatible Chrome SODA language pack into `/share/soda_models/<language>/<version>/SODAModels`.
-5. In the add-on options, set `language` and `pack_path` to match that pack, then start the add-on.
+4. Copy the Polish Chrome SODA pack into `/share/soda_models/pl-PL/<version>/SODAModels`.
+5. Start the add-on. It automatically detects the newest numeric version under `/share/soda_models/pl-PL`.
 6. Add the **Wyoming Protocol** integration using host `core-opensoda-wyoming` and port `10300`, then select it as Assist's speech-to-text engine.
 
-The add-on does not include or download language packs. They must be supplied
-locally and remain subject to Google's terms. Home Assistant OS or Supervised
-is required to install add-ons.
+The add-on is configured for Polish only. It does not include or download
+language packs; the pack must be supplied locally and remains subject to
+Google's terms. Home Assistant OS or Supervised is required to install add-ons.

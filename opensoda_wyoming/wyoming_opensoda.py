@@ -7,6 +7,7 @@ import re
 import tempfile
 import wave
 from functools import partial
+from pathlib import Path
 
 from wyoming.asr import Transcribe, Transcript
 from wyoming.audio import AudioChunk, AudioStart, AudioStop
@@ -17,6 +18,28 @@ from wyoming.server import AsyncEventHandler, AsyncServer
 
 _LOGGER = logging.getLogger(__name__)
 _TRANSCRIPT_LINE = re.compile(r"^\[\s*\d+(?:\.\d+)?\s*-\s*\d+(?:\.\d+)?\]\s*(.*)$")
+_PACK_VERSION = re.compile(r"^\d+(?:\.\d+)*$")
+
+
+def find_latest_pack(pack_root: str) -> str:
+    candidates = []
+    for configs_path in Path(pack_root).glob("*/SODAModels/configs"):
+        if not configs_path.is_dir():
+            continue
+
+        pack_path = configs_path.parent.parent
+        version = pack_path.name
+        if _PACK_VERSION.fullmatch(version):
+            version_key = tuple(int(part) for part in version.split("."))
+            candidates.append((version_key, pack_path))
+
+    if not candidates:
+        raise FileNotFoundError(
+            f"No Polish SODA pack found under {pack_root}; expected "
+            "<version>/SODAModels/configs"
+        )
+
+    return str(max(candidates, key=lambda candidate: candidate[0])[1])
 
 
 class OpenSodaEventHandler(AsyncEventHandler):
@@ -145,19 +168,24 @@ class OpenSodaEventHandler(AsyncEventHandler):
 async def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--uri", required=True)
-    parser.add_argument("--language", default="pl-PL")
-    parser.add_argument("--pack", required=True)
+    parser.add_argument("--pack-root", required=True)
     parser.add_argument("--domain", default="CAPTION")
     parser.add_argument("--binary", required=True)
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO)
+    try:
+        pack_path = find_latest_pack(args.pack_root)
+    except FileNotFoundError as err:
+        parser.error(str(err))
+
+    _LOGGER.info("Using Polish SODA pack at %s", pack_path)
     server = AsyncServer.from_uri(args.uri)
     handler = partial(
         OpenSodaEventHandler,
         args.binary,
-        args.language,
-        args.pack,
+        "pl-PL",
+        pack_path,
         args.domain,
     )
     await server.run(handler)
