@@ -1,5 +1,18 @@
 # opensoda
 
+[![Add app repository to My Home Assistant](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fgrzestel%2Fopensoda)
+
+## Polski
+
+OpenSODA to napisana w C++ implementacja rozpoznawarki mowy SODA używanej przez
+Napisy na żywo w Chrome. Repozytorium zawiera również dodatek Home Assistant,
+który udostępnia rozpoznawanie mowy po polsku przez protokół Wyoming.
+
+Pakiety modeli nie są dołączone — trzeba zaimportować lokalny pakiet pobrany
+przez Chrome. Aby dodać repozytorium w Home Assistant, kliknij przycisk
+**Dodaj repozytorium** powyżej. Pełna [polska instrukcja instalacji dodatku i
+importu modelu](opensoda_wyoming/README_PL.md).
+
 A C++ reimplementation of **libsoda**, the on-device speech recognizer (SODA) behind Chrome's Live Caption.
 
 Chrome ships libsoda as a closed binary, and downloads a language pack of TensorFlow Lite models for each language its
