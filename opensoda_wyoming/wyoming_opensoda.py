@@ -204,19 +204,16 @@ def _upload_page(pack_root: str) -> str:
 <body style="font:16px sans-serif;max-width:42rem;margin:2rem auto;padding:0 1rem">
 <h1>Polski model OpenSODA</h1>
 <p id="model-status">__CURRENT_STATUS__</p>
-<p>Wybierz pojedynczy folder wersji (np. <code>1.3071.0</code>) albo sam
-folder <code>SODAModels</code>. Wersja zostanie wykryta automatycznie;
-przy wyborze samego SODAModels wpisz ją poniżej.</p>
+<p>Wybierz folder <code>pl-PL</code> z pakietami Chrome. Dodatek sam wybierze
+najnowszą wersję zawierającą <code>SODAModels</code> i pominie pozostałe.</p>
 <p><strong>Folder modelu Chrome w Windows:</strong><br>
 <code>%LOCALAPPDATA%\Google\Chrome\User Data\SODALanguagePacks\pl-PL</code></p>
-<p>Otwórz tę lokalizację w Eksploratorze plików, a w panelu wybierz folder
-konkretnej wersji, np. <code>1.3071.0</code>. Jeśli folder <code>pl-PL</code>
-nie istnieje, Chrome nie pobrał jeszcze polskiego modelu.</p>
+<p>Wybierz w panelu właśnie folder <code>pl-PL</code>, nie sam folder
+<code>SODAModels</code>. Jeśli folder <code>pl-PL</code> nie istnieje, Chrome
+nie pobrał jeszcze polskiego modelu.</p>
 <form id="upload-form">
+  <label for="model-folder">Folder pl-PL z pakietami Chrome: </label>
   <input id="model-folder" type="file" webkitdirectory directory multiple required>
-  <label>Wersja, jeśli wybrano sam folder SODAModels:
-    <input id="model-version" type="text" placeholder="1.3071.0">
-  </label>
   <button type="submit">Importuj folder</button>
 </form>
 <progress id="upload-progress" max="100" value="0" aria-label="Postęp przesyłania"
@@ -254,19 +251,18 @@ nie istnieje, Chrome nie pobrał jeszcze polskiego modelu.</p>
 <details>
   <summary>Ścieżki dla macOS i Linux</summary>
   <p><strong>macOS:</strong>
+  wybierz folder
   <code>~/Library/Application Support/Google/Chrome/SODALanguagePacks/pl-PL</code>.</p>
   <p><strong>Linux:</strong>
-  <code>~/.config/google-chrome/SODALanguagePacks/pl-PL</code>.</p>
+  wybierz folder <code>~/.config/google-chrome/SODALanguagePacks/pl-PL</code>.</p>
 </details>
 <p>Limit 2 GiB. Model zostanie zapisany w
 <code>/share/soda_models/pl-PL/&lt;wersja&gt;/SODAModels</code>.
-Wybierz folder jednej wersji w <code>pl-PL</code> albo
-<code>SODAModels</code>, nie folder zawierający wiele wersji. Dodatek nie
-pobiera modeli z internetu.</p>
+Dodatek wybiera najwyższą wersję numeryczną z wybranego folderu
+<code>pl-PL</code>. Nie pobiera modeli z internetu.</p>
 <script>
 const form = document.getElementById("upload-form");
 const folderInput = document.getElementById("model-folder");
-const versionInput = document.getElementById("model-version");
 const progressBar = document.getElementById("upload-progress");
 const progress = document.getElementById("progress");
 const submitButton = form.querySelector('button[type="submit"]');
@@ -284,6 +280,35 @@ const errorDialog = document.getElementById("error-dialog");
 const errorMessage = document.getElementById("error-message");
 const chunkSize = 8 * 1024 * 1024;
 let importSucceeded = false;
+function compareModelVersions(left, right) {
+  const a = left.split(".").map(Number);
+  const b = right.split(".").map(Number);
+  for (let index = 0; index < Math.max(a.length, b.length); index++) {
+    const difference = (a[index] || 0) - (b[index] || 0);
+    if (difference) return difference;
+  }
+  return 0;
+}
+function selectLatestModelFiles(files) {
+  const versionedFiles = files.map((file) => {
+    const path = file.webkitRelativePath || file.name;
+    const parts = path.split("/").filter(Boolean);
+    const modelIndex = parts.indexOf("SODAModels");
+    const version = modelIndex > 0 ? parts[modelIndex - 1] : "";
+    return {
+      file,
+      path,
+      version: /^\d+(?:\.\d+)*$/.test(version) ? version : "",
+    };
+  }).filter((entry) => entry.version);
+  if (!versionedFiles.length) return null;
+  const versions = [...new Set(versionedFiles.map((entry) => entry.version))];
+  const version = versions.sort(compareModelVersions)[versions.length - 1];
+  return {
+    version,
+    files: versionedFiles.filter((entry) => entry.version === version),
+  };
+}
 function logActivity(message) {
   const timestamp = new Date().toLocaleTimeString("pl-PL");
   const line = `[${timestamp}] ${message}\n`;
@@ -342,13 +367,20 @@ form.addEventListener("submit", async (event) => {
   if (!folderInput.files.length) {
     progress.textContent = "Najpierw wybierz folder modelu.";
     logActivity("Nie rozpoczęto importu: nie wybrano folderu.");
-    showError("Najpierw wybierz folder modelu z Chrome.");
+    showError("Najpierw wybierz folder pl-PL z Chrome.");
     return;
   }
-  const files = Array.from(folderInput.files);
-  const version = versionInput.value.trim();
+  const selectedModel = selectLatestModelFiles(Array.from(folderInput.files));
+  if (!selectedModel) {
+    const message = "Wybierz folder pl-PL, który zawiera foldery wersji z katalogiem SODAModels. Nie wybieraj samego SODAModels.";
+    progress.textContent = message;
+    logActivity(`Nie rozpoczęto importu: ${message}`);
+    showError(message);
+    return;
+  }
+  const { version, files: selectedFiles } = selectedModel;
   const session = `${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
-  const totalBytes = files.reduce((total, file) => total + file.size, 0);
+  const totalBytes = selectedFiles.reduce((total, entry) => total + entry.file.size, 0);
   let completedBytes = 0;
   let finalizationStarted = false;
   let stopStatusPolling = false;
@@ -366,11 +398,11 @@ form.addEventListener("submit", async (event) => {
   progressBar.hidden = false;
   progressBar.value = 0;
   progress.style.color = "";
-  logActivity(`Rozpoczęto przesyłanie ${files.length} plików (${totalBytes} B).`);
+  logActivity(`Wybrana wersja: pl-PL ${version}.`);
+  logActivity(`Rozpoczęto przesyłanie ${selectedFiles.length} plików (${totalBytes} B).`);
   try {
-    for (let fileIndex = 0; fileIndex < files.length; fileIndex++) {
-      const file = files[fileIndex];
-      const path = file.webkitRelativePath || file.name;
+    for (let fileIndex = 0; fileIndex < selectedFiles.length; fileIndex++) {
+      const { file, path } = selectedFiles[fileIndex];
       const chunkCount = Math.max(1, Math.ceil(file.size / chunkSize));
       for (let chunkIndex = 0; chunkIndex < chunkCount; chunkIndex++) {
         const offset = chunkIndex * chunkSize;
@@ -390,13 +422,13 @@ form.addEventListener("submit", async (event) => {
         completedBytes += chunk.size;
         const percent = totalBytes
           ? Math.floor(completedBytes * 100 / totalBytes)
-          : Math.floor((fileIndex + (chunkIndex + 1) / chunkCount) * 100 / files.length);
+          : Math.floor((fileIndex + (chunkIndex + 1) / chunkCount) * 100 / selectedFiles.length);
         progressBar.value = percent;
-        progress.textContent = `Wysyłanie: ${percent}% (${fileIndex + 1}/${files.length} plików)`;
-        setInstallProgress(percent * 0.8, `Wysyłam plik ${fileIndex + 1}/${files.length}: ${path}`);
+        progress.textContent = `Wysyłanie: ${percent}% (${fileIndex + 1}/${selectedFiles.length} plików)`;
+        setInstallProgress(percent * 0.8, `Wysyłam plik ${fileIndex + 1}/${selectedFiles.length}: ${path}`);
         logActivity(`Wysłano fragment ${chunkIndex + 1}/${chunkCount}: ${path}.`);
       }
-      logActivity(`Przesłano plik ${fileIndex + 1}/${files.length}: ${path}.`);
+      logActivity(`Przesłano plik ${fileIndex + 1}/${selectedFiles.length}: ${path}.`);
     }
 
     logActivity(`Przesłano ${completedBytes} B. Sprawdzam i instaluję model.`);

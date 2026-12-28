@@ -15,9 +15,9 @@ Home Assistant pobiera obraz zamiast kompilować rozpoznawarkę na urządzeniu.
 4. Uruchom dodatek i otwórz panel **OpenSODA** w Home Assistant. Jeśli model
    nie został jeszcze zaimportowany, działa tylko panel importu; usługa
    Wyoming uruchomi się automatycznie po pomyślnym imporcie.
-5. Kliknij wybór folderu i wskaż folder jednej wersji polskiego pakietu Chrome,
-   na przykład `1.3071.0`, w którym znajduje się `SODAModels`. Możesz też
-   wybrać bezpośrednio folder `SODAModels` i wpisać jego numer wersji w panelu.
+5. Kliknij wybór folderu i wskaż folder `pl-PL` z pakietami Chrome. Dodatek
+   automatycznie wybierze najwyższą wersję numeryczną zawierającą
+   `SODAModels` i pominie pozostałe wersje.
 6. Kliknij **Importuj folder**. Dodatek sprawdzi konfigurację rozpoznawania
    i spróbuje załadować pakiet przez `soda_transcribe` przed zapisaniem go.
    Nieprawidłowe pliki zostaną odrzucone; po poprawnej weryfikacji pojawi się
@@ -30,9 +30,9 @@ Home Assistant pobiera obraz zamiast kompilować rozpoznawarkę na urządzeniu.
 ## Gdzie znaleźć folder modelu Chrome
 
 **Windows:** naciśnij `Win+R` i wpisz
-`%LOCALAPPDATA%\Google\Chrome\User Data\SODALanguagePacks\pl-PL`. Otwórz folder
-konkretnej wersji, na przykład `1.3071.0`; w środku powinien znajdować się
-folder `SODAModels`. W panelu dodatku wybierz folder wersji.
+`%LOCALAPPDATA%\Google\Chrome\User Data\SODALanguagePacks\pl-PL`. W panelu
+dodatku wybierz folder `pl-PL`, a nie znajdujący się w nim folder
+`SODAModels`. Dodatek zaimportuje tylko najwyższą wersję numeryczną.
 
 **macOS:** `~/Library/Application Support/Google/Chrome/SODALanguagePacks/pl-PL`
 

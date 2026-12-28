@@ -17,9 +17,9 @@ image instead of compiling the recognizer on the device.
 4. Start the add-on and open the **OpenSODA** panel in Home Assistant. Without
    an imported model, only the import panel runs; the Wyoming service starts
    automatically after a successful import.
-5. Click the folder picker and select the Chrome folder for one Polish version
-   (for example `1.3071.0`, which contains `SODAModels`). You can also select
-   `SODAModels` directly and enter its numeric version in the panel.
+5. Click the folder picker and select Chrome's `pl-PL` folder. The add-on
+   automatically selects the highest numeric version containing
+   `SODAModels` and skips the other versions.
 6. Click **Importuj folder**. The add-on checks the expected recognizer
    configuration and loads the pack with `soda_transcribe` before installing it.
    Invalid files are rejected; a confirmation dialog appears after successful
@@ -32,9 +32,9 @@ image instead of compiling the recognizer on the device.
 ## Znalezienie folderu modelu w Chrome
 
 **Windows:** naciśnij `Win+R` i wpisz
-`%LOCALAPPDATA%\Google\Chrome\User Data\SODALanguagePacks\pl-PL`. Otwórz
-pojedynczy folder wersji, np. `1.3071.0`; w środku znajduje się `SODAModels`.
-W panelu OpenSODA wybierz właśnie folder wersji.
+`%LOCALAPPDATA%\Google\Chrome\User Data\SODALanguagePacks\pl-PL`. W panelu
+OpenSODA wybierz właśnie folder `pl-PL`, nie znajdujący się w nim folder
+`SODAModels`. Dodatek zaimportuje najwyższą wersję numeryczną.
 
 Na macOS folder znajduje się pod
 `~/Library/Application Support/Google/Chrome/SODALanguagePacks/pl-PL`, a na
