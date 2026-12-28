@@ -7,7 +7,7 @@ recognizer from source when the add-on is installed.
 ## Install
 
 1. In Home Assistant, open **Settings → Apps → App store → ⋮ → Repositories**.
-2. Add `https://github.com/AuroraWright/opensoda` and refresh the store.
+2. Add `https://github.com/grzestel/opensoda` and refresh the store.
 3. Install **OpenSODA (Wyoming STT)** from the repository.
 4. Copy a compatible Chrome SODA language pack into `/share/soda_models/<language>/<version>/SODAModels`.
 5. In the add-on options, set `language` and `pack_path` to match that pack, then start the add-on.
