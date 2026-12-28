@@ -22,10 +22,10 @@ Home Assistant pobiera obraz zamiast kompilować rozpoznawarkę na urządzeniu.
    i spróbuje załadować pakiet przez `soda_transcribe` przed zapisaniem go.
    Nieprawidłowe pliki zostaną odrzucone; po poprawnej weryfikacji pojawi się
    okno potwierdzenia.
-7. Dodaj integrację **Wyoming Protocol**, używając hosta
-   `core-opensoda-wyoming` i portu `10300`. W Assist ustaw język polski
-   i wybierz usługę STT `OpenSODA`. Jeśli integracja była już skonfigurowana,
-   przeładuj ją po imporcie modelu, aby odświeżyć obsługiwane języki.
+7. Home Assistant wykryje usługę **Wyoming Protocol**. Potwierdź znalezioną
+   integrację, a następnie w potoku Assist wybierz usługę STT `OpenSODA`
+   i język polski. Jeśli integracja była już skonfigurowana, przeładuj ją
+   po imporcie modelu.
 
 ## Gdzie znaleźć folder modelu Chrome
 

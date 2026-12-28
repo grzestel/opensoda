@@ -24,10 +24,10 @@ image instead of compiling the recognizer on the device.
    configuration and loads the pack with `soda_transcribe` before installing it.
    Invalid files are rejected; a confirmation dialog appears after successful
    validation.
-7. Add the **Wyoming Protocol** integration using host `core-opensoda-wyoming`
-   and port `10300`. In Assist, set the language to Polish and select the
-   `OpenSODA` STT service. If the integration was already configured, reload it
-   after importing the model to refresh its supported languages.
+7. Home Assistant discovers the **Wyoming Protocol** service. Confirm the
+   discovered integration, then select **OpenSODA** as the STT service and
+   Polish as the language in your Assist pipeline. If the integration was
+   already configured, reload it after importing the model.
 
 ## Znalezienie folderu modelu w Chrome
 
