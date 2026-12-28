@@ -1,0 +1,23 @@
+name: "OpenSODA (Wyoming STT)"
+version: "0.1.0"
+slug: "opensoda_wyoming"
+description: "Local STT add-on wrapping opensoda over the Wyoming protocol"
+url: "https://github.com/AuroraWright/opensoda/tree/main/opensoda_wyoming"
+arch:
+  - amd64
+  - aarch64
+startup: services
+boot: auto
+init: false
+map:
+  - share:ro
+ports:
+  10300/tcp: 10300
+options:
+  language: "pl-PL"
+  pack_path: "/share/soda_models/pl-PL/1.3071.0"
+  domain: "CAPTION"
+schema:
+  language: str
+  pack_path: str
+  domain: "match(^CAPTION$|^IME$)"
