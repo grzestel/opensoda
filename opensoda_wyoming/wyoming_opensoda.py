@@ -13,6 +13,7 @@ import wave
 from functools import partial
 from pathlib import Path, PurePosixPath
 
+import aiohttp
 from aiohttp import web
 from wyoming.asr import Transcribe, Transcript
 from wyoming.audio import AudioChunk, AudioStart, AudioStop
@@ -33,6 +34,7 @@ _MAX_UPLOAD_BYTES = 2 * 1024**3
 _MAX_UPLOAD_FILES = 100_000
 _UPLOAD_CHUNK_BYTES = 8 * 1024**2
 _MODEL_VALIDATION_TIMEOUT = 120
+_WYOMING_DISCOVERY_URI = "tcp://core-opensoda-wyoming:10300"
 _SHARE_ROOT = Path("/share").resolve()
 _PACK_ROOT = "/share/soda_models/pl-PL"
 _UPLOAD_PORT = 8099
@@ -1066,7 +1068,7 @@ async def run_upload_webui(pack_root: str, port: int, binary: str, domain: str) 
 
 
 async def run_wyoming_when_pack_available(
-    server: AsyncServer, handler, pack_root: str
+    server: AsyncServer, handler, pack_root: str, discovery_uri: str
 ) -> None:
     waiting_logged = False
     while True:
@@ -1089,8 +1091,51 @@ async def run_wyoming_when_pack_available(
             "Znaleziono polski pakiet SODA w %s; uruchamiam serwer Wyoming",
             pack_path,
         )
-        await server.run(handler)
-        return
+        await server.start(handler)
+        try:
+            retry_delay = 30
+            while not await send_wyoming_discovery(discovery_uri):
+                await asyncio.sleep(retry_delay)
+                retry_delay = min(retry_delay * 2, 300)
+            await asyncio.Event().wait()
+        finally:
+            await server.stop()
+
+
+async def send_wyoming_discovery(uri: str) -> bool:
+    token = os.environ.get("SUPERVISOR_TOKEN")
+    if not token:
+        _LOGGER.error(
+            "Brak SUPERVISOR_TOKEN; usługa Wyoming nie może zostać automatycznie wykryta"
+        )
+        return False
+
+    try:
+        async with aiohttp.ClientSession(
+            timeout=aiohttp.ClientTimeout(total=10)
+        ) as session:
+            async with session.post(
+                "http://supervisor/discovery",
+                headers={"Authorization": f"Bearer {token}"},
+                json={
+                    "service": "wyoming",
+                    "config": {"uri": uri},
+                },
+            ) as response:
+                body = await response.text()
+                if response.status >= 400:
+                    _LOGGER.error(
+                        "Supervisor odrzucił odkrywanie Wyoming (HTTP %s): %s",
+                        response.status,
+                        body,
+                    )
+                    return False
+    except (aiohttp.ClientError, asyncio.TimeoutError) as err:
+        _LOGGER.error("Nie udało się zgłosić odkrywania Wyoming: %s", err)
+        return False
+
+    _LOGGER.info("Wysłano do Home Assistant zgłoszenie odkrywania Wyoming")
+    return True
 
 
 class OpenSodaEventHandler(AsyncEventHandler):
@@ -1244,6 +1289,9 @@ async def main() -> None:
     parser.add_argument("--domain", default="CAPTION")
     parser.add_argument("--binary", required=True)
     parser.add_argument("--web-port", type=int, default=_UPLOAD_PORT)
+    parser.add_argument(
+        "--discovery-uri", default=_WYOMING_DISCOVERY_URI
+    )
     args = parser.parse_args()
 
     if not 1 <= args.web_port <= 65535:
@@ -1259,7 +1307,9 @@ async def main() -> None:
         args.domain,
     )
     await asyncio.gather(
-        run_wyoming_when_pack_available(server, handler, pack_root),
+        run_wyoming_when_pack_available(
+            server, handler, pack_root, args.discovery_uri
+        ),
         run_upload_webui(pack_root, args.web_port, args.binary, args.domain),
     )
 
