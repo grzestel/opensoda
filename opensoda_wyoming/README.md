@@ -42,7 +42,8 @@ Jeśli folder `pl-PL` nie istnieje, Chrome nie ma pobranego polskiego modelu.
 
 The upload panel is available through Home Assistant ingress; it does not open
 an additional public port. Files are sent sequentially in 8 MiB chunks to fit
-ingress request limits; a folder upload is limited to 2 GiB. The add-on is
-configured for Polish only and does not include or download language packs;
+ingress request limits; a folder upload is limited to 2 GiB. The import dialog
+shows upload, validation, and activation progress with server logs. The add-on
+is configured for Polish only and does not include or download language packs;
 the pack must be supplied locally and remains subject to Google's terms.
 Home Assistant OS or Supervised is required to install add-ons.

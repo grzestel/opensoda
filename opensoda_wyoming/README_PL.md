@@ -44,8 +44,9 @@ modelu.
 
 Panel importu działa przez Home Assistant Ingress i nie otwiera dodatkowego
 publicznego portu. Pliki są wysyłane kolejno we fragmentach 8 MiB, aby mieściły
-się w limitach żądań ingress; cały folder może mieć maksymalnie 2 GiB. Dodatek
-obsługuje wyłącznie język polski; nie zawiera pakietów modeli ani nie pobiera
-ich automatycznie. Model należy dostarczyć lokalnie i używać zgodnie z
+się w limitach żądań ingress; cały folder może mieć maksymalnie 2 GiB. Okno
+importu pokazuje postęp wysyłania, walidacji i aktywacji oraz logi serwera.
+Dodatek obsługuje wyłącznie język polski; nie zawiera pakietów modeli ani nie
+pobiera ich automatycznie. Model należy dostarczyć lokalnie i używać zgodnie z
 warunkami Google. Do instalacji dodatków wymagany jest Home Assistant OS lub
 Home Assistant Supervised.

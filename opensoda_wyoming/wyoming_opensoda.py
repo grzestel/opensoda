@@ -218,6 +218,17 @@ nie istnieje, Chrome nie pobrał jeszcze polskiego modelu.</p>
 <progress id="upload-progress" max="100" value="0" aria-label="Postęp przesyłania"
   style="display:block;width:100%;height:1.2rem;margin:1rem 0;accent-color:#176b35" hidden></progress>
 <p id="progress" role="status" aria-live="polite"></p>
+<dialog id="install-dialog" style="width:min(42rem,calc(100% - 2rem))">
+  <h2>Import i instalacja modelu</h2>
+  <p id="install-phase">Przygotowuję import.</p>
+  <progress id="install-progress" max="100" value="0"
+    aria-label="Postęp importu i instalacji"
+    style="display:block;width:100%;height:1.2rem;accent-color:#176b35"></progress>
+  <p id="install-percent">0%</p>
+  <pre id="install-log" role="log" aria-live="polite"
+    style="max-height:45vh;overflow:auto;white-space:pre-wrap;background:#f6f8fa;padding:0.75rem"></pre>
+  <button id="close-install" type="button" disabled>Zamknij</button>
+</dialog>
 <h2>Log działania dodatku</h2>
 <pre id="activity-log" role="log" aria-live="polite"
   style="max-height:12rem;overflow:auto;white-space:pre-wrap;background:#f6f8fa;padding:0.75rem"></pre>
@@ -254,6 +265,13 @@ const folderInput = document.getElementById("model-folder");
 const versionInput = document.getElementById("model-version");
 const progressBar = document.getElementById("upload-progress");
 const progress = document.getElementById("progress");
+const submitButton = form.querySelector('button[type="submit"]');
+const installDialog = document.getElementById("install-dialog");
+const installPhase = document.getElementById("install-phase");
+const installProgress = document.getElementById("install-progress");
+const installPercent = document.getElementById("install-percent");
+const installLog = document.getElementById("install-log");
+const closeInstallButton = document.getElementById("close-install");
 const activityLog = document.getElementById("activity-log");
 const modelStatus = document.getElementById("model-status");
 const verifiedDialog = document.getElementById("verified-dialog");
@@ -261,15 +279,32 @@ const verifiedMessage = document.getElementById("verified-message");
 const errorDialog = document.getElementById("error-dialog");
 const errorMessage = document.getElementById("error-message");
 const chunkSize = 8 * 1024 * 1024;
+let importSucceeded = false;
 function logActivity(message) {
   const timestamp = new Date().toLocaleTimeString("pl-PL");
-  activityLog.textContent += `[${timestamp}] ${message}\n`;
+  const line = `[${timestamp}] ${message}\n`;
+  activityLog.textContent += line;
   activityLog.scrollTop = activityLog.scrollHeight;
+  installLog.textContent += line;
+  installLog.scrollTop = installLog.scrollHeight;
+}
+function setInstallProgress(value, message) {
+  const percent = Math.max(0, Math.min(100, Math.round(value)));
+  installProgress.value = percent;
+  installPercent.textContent = `${percent}%`;
+  if (message) installPhase.textContent = message;
 }
 function showError(message) {
   errorMessage.textContent = message;
   errorDialog.showModal();
 }
+closeInstallButton.addEventListener("click", () => {
+  installDialog.close();
+  if (importSucceeded) verifiedDialog.showModal();
+});
+installDialog.addEventListener("cancel", (event) => {
+  if (submitButton.disabled) event.preventDefault();
+});
 async function postJson(url, options) {
   let response;
   try {
@@ -291,6 +326,11 @@ async function postJson(url, options) {
   }
   return result;
 }
+async function readInstallStatus(session) {
+  const url = new URL("upload-status", window.location.href);
+  url.searchParams.set("session", session);
+  return postJson(url, { method: "GET" });
+}
 logActivity("Panel importu gotowy.");
 logActivity(modelStatus.textContent);
 form.addEventListener("submit", async (event) => {
@@ -307,8 +347,18 @@ form.addEventListener("submit", async (event) => {
   const totalBytes = files.reduce((total, file) => total + file.size, 0);
   let completedBytes = 0;
   let finalizationStarted = false;
-  const submitButton = form.querySelector('button[type="submit"]');
+  let stopStatusPolling = false;
+  let latestInstallStatus = null;
+  let statusPoll = null;
+  let serverLogCount = 0;
+  let statusPollErrorLogged = false;
   submitButton.disabled = true;
+  closeInstallButton.disabled = true;
+  importSucceeded = false;
+  installLog.textContent = "";
+  setInstallProgress(0, "Rozpoczynam przesyłanie plików.");
+  if (typeof installDialog.showModal === "function") installDialog.showModal();
+  else installDialog.setAttribute("open", "");
   progressBar.hidden = false;
   progressBar.value = 0;
   progress.style.color = "";
@@ -339,6 +389,7 @@ form.addEventListener("submit", async (event) => {
           : Math.floor((fileIndex + (chunkIndex + 1) / chunkCount) * 100 / files.length);
         progressBar.value = percent;
         progress.textContent = `Wysyłanie: ${percent}% (${fileIndex + 1}/${files.length} plików)`;
+        setInstallProgress(percent * 0.8, `Wysyłam plik ${fileIndex + 1}/${files.length}: ${path}`);
         logActivity(`Wysłano fragment ${chunkIndex + 1}/${chunkCount}: ${path}.`);
       }
       logActivity(`Przesłano plik ${fileIndex + 1}/${files.length}: ${path}.`);
@@ -347,19 +398,46 @@ form.addEventListener("submit", async (event) => {
     logActivity(`Przesłano ${completedBytes} B. Sprawdzam i instaluję model.`);
     progressBar.removeAttribute("value");
     progress.textContent = "Pliki przesłano. Sprawdzanie i ładowanie modelu…";
+    setInstallProgress(80, "Serwer sprawdza pakiet przed instalacją.");
     finalizationStarted = true;
+    statusPoll = (async () => {
+      while (!stopStatusPolling) {
+        try {
+          latestInstallStatus = await readInstallStatus(session);
+          statusPollErrorLogged = false;
+          if (latestInstallStatus.available) {
+            setInstallProgress(latestInstallStatus.progress, latestInstallStatus.message);
+            while (serverLogCount < latestInstallStatus.logs.length) {
+              logActivity(`SERWER: ${latestInstallStatus.logs[serverLogCount]}`);
+              serverLogCount++;
+            }
+            if (latestInstallStatus.complete) return latestInstallStatus;
+          }
+        } catch (statusError) {
+          if (!statusPollErrorLogged) {
+            logActivity(`Nie udało się odczytać statusu instalacji: ${statusError.message}`);
+            statusPollErrorLogged = true;
+          }
+        }
+        await new Promise((resolve) => setTimeout(resolve, 500));
+      }
+      return latestInstallStatus;
+    })();
     const result = await postJson(new URL("finalize-upload", window.location.href), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ session }),
     });
+    stopStatusPolling = true;
+    if (statusPoll) latestInstallStatus = await statusPoll;
     progress.textContent = result.message;
     progress.style.color = "#176b35";
     progressBar.value = 100;
+    setInstallProgress(100, result.message);
     logActivity(result.message);
     logActivity("Pliki modelu zostały zweryfikowane i załadowane.");
     verifiedMessage.textContent = result.message;
-    verifiedDialog.showModal();
+    importSucceeded = true;
   } catch (error) {
     progressBar.hidden = true;
     progress.textContent = error.message;
@@ -370,6 +448,16 @@ form.addEventListener("submit", async (event) => {
       logActivity(`Co się nie stało: ${error.result.not_happened || "Sprawdź log dodatku."}`);
     }
     let visibleError = error.message;
+    if (finalizationStarted) {
+      stopStatusPolling = true;
+      if (statusPoll) {
+        try {
+          latestInstallStatus = await statusPoll;
+        } catch (statusError) {
+          logActivity(`Nie udało się pobrać końcowego statusu instalacji: ${statusError.message}`);
+        }
+      }
+    }
     if (!finalizationStarted) {
       try {
         const cleanup = await postJson(new URL("cancel-upload", window.location.href), {
@@ -384,13 +472,29 @@ form.addEventListener("submit", async (event) => {
         logActivity("Instalacja nie została rozpoczęta; aktywny model pozostał bez zmian.");
       }
     } else if (!error.result) {
-      const uncertainty = "Nie można potwierdzić wyniku instalacji. Sprawdź log dodatku przed ponowieniem importu.";
-      logActivity(uncertainty);
-      visibleError = `${error.message} ${uncertainty}`;
+      if (latestInstallStatus?.complete && !latestInstallStatus.error) {
+        importSucceeded = true;
+        progress.textContent = latestInstallStatus.message;
+        progress.style.color = "#176b35";
+        progressBar.value = 100;
+        setInstallProgress(100, latestInstallStatus.message);
+        logActivity("Serwer potwierdził zakończenie instalacji mimo braku odpowiedzi HTTP.");
+        visibleError = "";
+      } else {
+        const uncertainty = "Nie można potwierdzić wyniku instalacji. Sprawdź log dodatku przed ponowieniem importu.";
+        logActivity(uncertainty);
+        visibleError = `${error.message} ${uncertainty}`;
+      }
     }
-    showError(visibleError);
+    if (visibleError) {
+      installPhase.textContent = "Import lub instalacja nie powiodły się.";
+      logActivity(`BŁĄD: ${visibleError}`);
+      showError(visibleError);
+    }
   } finally {
+    stopStatusPolling = true;
     submitButton.disabled = false;
+    closeInstallButton.disabled = false;
   }
 });
 </script>
@@ -443,6 +547,60 @@ def _cleanup_abandoned_uploads(pack_root: str) -> None:
                 shutil.rmtree(stage_dir)
         except OSError:
             _LOGGER.warning("Could not remove abandoned upload directory %s", stage_dir)
+
+
+def _record_upload_status(
+    app: web.Application,
+    session: str,
+    stage: str,
+    progress: int,
+    message: str,
+    *,
+    complete: bool = False,
+    error: bool = False,
+) -> None:
+    statuses = app["upload_status"]
+    now = time.time()
+    for key, status in list(statuses.items()):
+        if status["complete"] and now - status["updated_at"] > 3600:
+            del statuses[key]
+
+    status = statuses.setdefault(session, {"logs": [], "complete": False})
+    status.update(
+        {
+            "stage": stage,
+            "progress": progress,
+            "message": message,
+            "complete": complete,
+            "error": error,
+            "updated_at": now,
+        }
+    )
+    status["logs"].append(message)
+    status["logs"] = status["logs"][-100:]
+    if error:
+        _LOGGER.warning("Import session %s [%s]: %s", session, stage, message)
+    else:
+        _LOGGER.info("Import session %s [%s]: %s", session, stage, message)
+
+
+async def upload_status(request: web.Request) -> web.Response:
+    session = request.query.get("session", "").strip()
+    status = request.app["upload_status"].get(session)
+    if status is None:
+        return web.json_response({"ok": True, "available": False, "logs": []})
+    return web.json_response(
+        {
+            "ok": True,
+            "available": True,
+            "stage": status["stage"],
+            "progress": status["progress"],
+            "message": status["message"],
+            "complete": status["complete"],
+            "error": status["error"],
+            "logs": status["logs"],
+        }
+    )
 
 
 async def upload_chunk(request: web.Request) -> web.Response:
@@ -616,6 +774,15 @@ async def cancel_upload(request: web.Request) -> web.Response:
     except (ValueError, AttributeError) as err:
         return web.json_response({"message": f"Nieprawidłowe żądanie anulowania: {err}"}, status=400)
     cleared = _discard_upload_session(request.app, session)
+    _record_upload_status(
+        request.app,
+        session,
+        "cancel",
+        0,
+        "Import anulowano; instalacja nie została rozpoczęta.",
+        complete=True,
+        error=True,
+    )
     return web.json_response(
         {
             "ok": cleared,
@@ -633,6 +800,8 @@ async def cancel_upload(request: web.Request) -> web.Response:
 
 async def finalize_upload(request: web.Request) -> web.Response:
     session = ""
+    status_stage = "validate"
+    status_progress = 80
     try:
         data = await request.json()
         if not isinstance(data, dict):
@@ -640,6 +809,13 @@ async def finalize_upload(request: web.Request) -> web.Response:
         session = str(data.get("session", "")).strip()
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", session):
             raise ValueError("Nieprawidłowy identyfikator sesji importu")
+        _record_upload_status(
+            request.app,
+            session,
+            status_stage,
+            status_progress,
+            "Rozpoczynam sprawdzanie przesłanego folderu.",
+        )
         state = request.app["upload_sessions"].get(session)
         if state is None:
             raise ValueError("Nie znaleziono danych tymczasowych importu")
@@ -654,16 +830,48 @@ async def finalize_upload(request: web.Request) -> web.Response:
         stage_dir = state["stage_dir"]
         staged_pack = stage_dir / state["version"]
         configs_path = staged_pack / "SODAModels" / "configs"
+        _record_upload_status(
+            request.app,
+            session,
+            status_stage,
+            84,
+            "Sprawdzam kompletność i pliki konfiguracyjne modelu.",
+        )
         if not configs_path.is_dir() or not any(configs_path.iterdir()):
             raise ValueError("Nie znaleziono plików konfiguracyjnych w SODAModels/configs")
+        status_progress = 86
+        _record_upload_status(
+            request.app,
+            session,
+            status_stage,
+            status_progress,
+            "Weryfikuję, czy silnik OpenSODA może załadować model.",
+        )
         await validate_model_pack(
             request.app["binary"],
             request.app["domain"],
             staged_pack,
         )
 
+        status_progress = 93
+        _record_upload_status(
+            request.app,
+            session,
+            status_stage,
+            status_progress,
+            "Model zweryfikowano; przygotowuję aktywację.",
+        )
         destination = root / state["version"]
         backup_warning = None
+        status_stage = "install"
+        status_progress = 96
+        _record_upload_status(
+            request.app,
+            session,
+            status_stage,
+            status_progress,
+            f"Aktywuję model pl-PL {state['version']}.",
+        )
         async with _PACK_LOCK:
             if destination.is_symlink():
                 raise ValueError("Docelowy folder modelu nie może być dowiązaniem")
@@ -678,6 +886,15 @@ async def finalize_upload(request: web.Request) -> web.Response:
                     except OSError as rollback_error:
                         _LOGGER.exception("Nie udało się przywrócić poprzedniego pakietu")
                         cleared = _discard_upload_session(request.app, session)
+                        _record_upload_status(
+                            request.app,
+                            session,
+                            "rollback",
+                            status_progress,
+                            f"Nie udało się przywrócić poprzedniego pakietu: {rollback_error}.",
+                            complete=True,
+                            error=True,
+                        )
                         return web.json_response(
                             {
                                 "ok": False,
@@ -710,6 +927,14 @@ async def finalize_upload(request: web.Request) -> web.Response:
             message += backup_warning
         if not cleared:
             message += " Dane tymczasowe nie zostały w pełni usunięte."
+        _record_upload_status(
+            request.app,
+            session,
+            "complete",
+            100,
+            message,
+            complete=True,
+        )
         _LOGGER.info(message)
         return web.json_response(
             {
@@ -725,6 +950,16 @@ async def finalize_upload(request: web.Request) -> web.Response:
         )
     except (ValueError, OSError) as err:
         cleared = _discard_upload_session(request.app, session) if session else True
+        if session:
+            _record_upload_status(
+                request.app,
+                session,
+                status_stage,
+                status_progress,
+                f"Import lub instalacja nie powiodły się: {err}",
+                complete=True,
+                error=True,
+            )
         _LOGGER.warning("Finalizacja importu nie powiodła się: %s", err)
         return web.json_response(
             {
@@ -741,6 +976,16 @@ async def finalize_upload(request: web.Request) -> web.Response:
         )
     except web.HTTPRequestEntityTooLarge:
         cleared = _discard_upload_session(request.app, session) if session else True
+        if session:
+            _record_upload_status(
+                request.app,
+                session,
+                status_stage,
+                status_progress,
+                "Żądanie finalizacji przekracza limit rozmiaru.",
+                complete=True,
+                error=True,
+            )
         return web.json_response(
             {
                 "ok": False,
@@ -765,7 +1010,9 @@ async def run_upload_webui(pack_root: str, port: int, binary: str, domain: str) 
     app["binary"] = binary
     app["domain"] = domain
     app["upload_sessions"] = {}
+    app["upload_status"] = {}
     app.router.add_get("/", upload_page)
+    app.router.add_get("/upload-status", upload_status)
     app.router.add_post("/upload-chunk", upload_chunk)
     app.router.add_post("/finalize-upload", finalize_upload)
     app.router.add_post("/cancel-upload", cancel_upload)
