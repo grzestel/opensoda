@@ -6,6 +6,7 @@ import logging
 import os
 import re
 import shutil
+import socket
 import tempfile
 import time
 import uuid
@@ -34,7 +35,10 @@ _MAX_UPLOAD_BYTES = 2 * 1024**3
 _MAX_UPLOAD_FILES = 100_000
 _UPLOAD_CHUNK_BYTES = 8 * 1024**2
 _MODEL_VALIDATION_TIMEOUT = 120
-_WYOMING_DISCOVERY_URI = "tcp://core-opensoda-wyoming:10300"
+# Supervisor sets the container hostname to the add-on DNS name, which
+# includes a repository-specific prefix.
+_WYOMING_HOST = socket.gethostname()
+_WYOMING_DISCOVERY_URI = f"tcp://{_WYOMING_HOST}:10300"
 _SHARE_ROOT = Path("/share").resolve()
 _PACK_ROOT = "/share/soda_models/pl-PL"
 _UPLOAD_PORT = 8099
@@ -239,7 +243,7 @@ nie pobrał jeszcze polskiego modelu.</p>
   <h2>Model zweryfikowany</h2>
   <p id="verified-message"></p>
   <p>Dodaj teraz integrację <strong>Wyoming Protocol</strong>, używając hosta
-  <code>core-opensoda-wyoming</code> i portu <code>10300</code>.</p>
+  <code>__WYOMING_HOST__</code> i portu <code>10300</code>.</p>
   <p>W ustawieniach Asystenta wybierz usługę STT <code>OpenSODA</code> i język
   polski. Jeśli integracja była już skonfigurowana, przeładuj ją, aby odświeżyć
   listę obsługiwanych języków.</p>
@@ -539,7 +543,9 @@ form.addEventListener("submit", async (event) => {
 </script>
 </body>
 </html>"""
-    return page.replace("__CURRENT_STATUS__", html.escape(current_status))
+    return page.replace("__WYOMING_HOST__", html.escape(_WYOMING_HOST)).replace(
+        "__CURRENT_STATUS__", html.escape(current_status)
+    )
 
 
 async def upload_page(request: web.Request) -> web.Response:
