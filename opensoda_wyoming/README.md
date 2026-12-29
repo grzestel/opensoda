@@ -1,5 +1,7 @@
 # OpenSODA Wyoming STT
 
+**Dodatek obsługuje tylko język polski. / This add-on supports Polish only.**
+
 [![Add app repository to My Home Assistant](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fgrzestel%2Fopensoda)
 
 Polski: [Instrukcja dodatku po polsku](README_PL.md).
