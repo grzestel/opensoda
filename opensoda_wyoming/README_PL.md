@@ -9,6 +9,19 @@ jako usługę rozpoznawania mowy (STT) przez protokół Wyoming dla Home Assista
 Assist. Korzysta z gotowych obrazów kontenera dla `amd64` i `aarch64`, dlatego
 Home Assistant pobiera obraz zamiast kompilować rozpoznawarkę na urządzeniu.
 
+## Rozmiar dodatku
+
+Dodatek zajmuje około 190 MB plus model językowy. Rzeczywisty pomiar obrazu 0.2.20 (multi-stage Dockerfile) w ghcr.io:
+
+| Architektura | Do pobrania | Po rozpakowaniu |
+|---|---|---|
+| md64 | 58,5 MB (10 warstw) | ok. 190 MB |
+| arch64 | 57,1 MB (10 warstw) | ok. 190 MB |
+
+Model SODA leży osobno w /share/soda_models/pl-PL i nie jest wliczony w te liczby.
+
+Dockerfile jest multi-stage: stage budujący (kompilator, źródła TensorFlow, pliki pośrednie) nie trafia do obrazu runtime — containery only soda_transcribe, potrzebne biblioteki i Python z venv. Wcześniejszy jednoetapowy obraz (0.2.19 i niższe) ważył ok. 1,9 GB, bo zostawiał w sobie całe narzędzia kompilacji i źródła TensorFlow.
+
 ## Instalacja
 
 1. W Home Assistant otwórz **Ustawienia → Aplikacje → Sklep z aplikacjami → ⋮ → Repozytoria**.
