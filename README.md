@@ -13,6 +13,22 @@ przez Chrome. Aby dodać repozytorium w Home Assistant, kliknij przycisk
 **Dodaj repozytorium** powyżej. Pełna [polska instrukcja instalacji dodatku i
 importu modelu](opensoda_wyoming/README_PL.md).
 
+### Rozmiar dodatku
+
+Dodatek zajmuje około 1,9 GB plus model językowy. Pomiar obrazu 0.2.19 w `ghcr.io`:
+
+| Architektura | Do pobrania | Po rozpakowaniu |
+|---|---|---|
+| `amd64` | ok. 1,05 GB | ok. 1,9 GB |
+| `aarch64` | ok. 1,04 GB | ok. 1,9 GB |
+
+Model SODA leży osobno w `/share/soda_models/pl-PL` i nie jest wliczony w te liczby.
+
+Obraz da się prawdopodobnie mocno odchudzić. Dockerfile zostawia w nim kompilator, źródła TensorFlow i pliki
+pośrednie kompilacji, które do działania raczej nie są potrzebne. Po rozdzieleniu budowania i uruchamiania trafiłyby
+tam tylko program `soda_transcribe`, potrzebne biblioteki i Python. O ile zmaleje, będzie wiadomo dopiero po
+zbudowaniu, a rozpoznawanie trzeba potem sprawdzić w Home Assistant.
+
 A C++ reimplementation of **libsoda**, the on-device speech recognizer (SODA) behind Chrome's Live Caption.
 
 Chrome ships libsoda as a closed binary, and downloads a language pack of TensorFlow Lite models for each language its
