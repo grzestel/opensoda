@@ -16,7 +16,7 @@ RUN git clone --depth 1 https://github.com/AuroraWright/opensoda.git . \
 FROM ${BUILD_FROM}
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates python3 python3-venv \
+    ca-certificates jq python3 python3-venv \
     && rm -rf /var/lib/apt/lists/*
 RUN mkdir -p /opt/opensoda/build
 COPY --from=build /opt/opensoda/build/soda_transcribe /opt/opensoda/build/soda_transcribe
