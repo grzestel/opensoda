@@ -18,7 +18,8 @@ ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates python3 python3-venv \
     && rm -rf /var/lib/apt/lists/*
-COPY --from=build /opt/opensoda/build/soda_transcribe /usr/local/bin/soda_transcribe
+RUN mkdir -p /opt/opensoda/build
+COPY --from=build /opt/opensoda/build/soda_transcribe /opt/opensoda/build/soda_transcribe
 RUN python3 -m venv /opt/venv
 ENV PATH="/opt/venv/bin:$PATH"
 RUN pip install --no-cache-dir wyoming aiohttp
