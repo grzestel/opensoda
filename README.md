@@ -15,12 +15,12 @@ importu modelu](opensoda_wyoming/README_PL.md).
 
 ### Rozmiar dodatku
 
-Dodatek zajmuje około 190 MB plus model językowy. Pomiar obrazu 0.2.20 (multi-stage Dockerfile) w `ghcr.io`:
+Dodatek zajmuje około 190 MB plus model językowy. Rzeczywisty pomiar obrazu 0.2.20 (multi-stage Dockerfile) w `ghcr.io`:
 
 | Architektura | Do pobrania | Po rozpakowaniu |
 |---|---|---|
-| `amd64` | ok. 70 MB | ok. 190 MB |
-| `aarch64` | ok. 70 MB | ok. 190 MB |
+| `amd64` | 58,5 MB (10 warstw) | ok. 190 MB |
+| `aarch64` | 57,1 MB (10 warstw) | ok. 190 MB |
 
 Model SODA leży osobno w `/share/soda_models/pl-PL` i nie jest wliczony w te liczby.
 
