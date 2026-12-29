@@ -25,7 +25,7 @@ Dodatek zajmuje około 190 MB plus model językowy. Pomiar obrazu 0.2.20 (multi-
 Model SODA leży osobno w `/share/soda_models/pl-PL` i nie jest wliczony w te liczby.
 
 Dockerfile jest multi-stage: stage budujący (kompilator, źródła TensorFlow, pliki pośrednie) nie trafia do obrazu
-runtime — containery只有 soda_transcribe, potrzebne biblioteki i Python z venv. Wcześniejszy jednoetapowy obraz
+runtime — containery only soda_transcribe, potrzebne biblioteki i Python z venv. Wcześniejszy jednoetapowy obraz
 (0.2.19 i niższe) ważył ok. 1,9 GB, bo zostawiał w sobie całe narzędzia kompilacji i źródła TensorFlow.
 
 
