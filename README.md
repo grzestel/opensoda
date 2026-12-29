@@ -15,19 +15,19 @@ importu modelu](opensoda_wyoming/README_PL.md).
 
 ### Rozmiar dodatku
 
-Dodatek zajmuje około 1,9 GB plus model językowy. Pomiar obrazu 0.2.19 w `ghcr.io`:
+Dodatek zajmuje około 190 MB plus model językowy. Pomiar obrazu 0.2.20 (multi-stage Dockerfile) w `ghcr.io`:
 
 | Architektura | Do pobrania | Po rozpakowaniu |
 |---|---|---|
-| `amd64` | ok. 1,05 GB | ok. 1,9 GB |
-| `aarch64` | ok. 1,04 GB | ok. 1,9 GB |
+| `amd64` | ok. 70 MB | ok. 190 MB |
+| `aarch64` | ok. 70 MB | ok. 190 MB |
 
 Model SODA leży osobno w `/share/soda_models/pl-PL` i nie jest wliczony w te liczby.
 
-Obraz da się prawdopodobnie mocno odchudzić. Dockerfile zostawia w nim kompilator, źródła TensorFlow i pliki
-pośrednie kompilacji, które do działania raczej nie są potrzebne. Po rozdzieleniu budowania i uruchamiania trafiłyby
-tam tylko program `soda_transcribe`, potrzebne biblioteki i Python. O ile zmaleje, będzie wiadomo dopiero po
-zbudowaniu, a rozpoznawanie trzeba potem sprawdzić w Home Assistant.
+Dockerfile jest multi-stage: stage budujący (kompilator, źródła TensorFlow, pliki pośrednie) nie trafia do obrazu
+runtime — containery只有 soda_transcribe, potrzebne biblioteki i Python z venv. Wcześniejszy jednoetapowy obraz
+(0.2.19 i niższe) ważył ok. 1,9 GB, bo zostawiał w sobie całe narzędzia kompilacji i źródła TensorFlow.
+
 
 A C++ reimplementation of **libsoda**, the on-device speech recognizer (SODA) behind Chrome's Live Caption.
 
